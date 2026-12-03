@@ -51,6 +51,36 @@ namespace MacLook
         public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
         [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lParam);
         [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr parent, EnumWindowsProc cb, IntPtr lParam);
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct OSVERSIONINFOEX
+        {
+            public int Size, Major, Minor, Build, Platform;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string Csd;
+            public ushort SpMajor, SpMinor, Suite;
+            public byte ProductType, Reserved;
+        }
+        [DllImport("ntdll.dll")] private static extern int RtlGetVersion(ref OSVERSIONINFOEX v);
+
+        /// <summary>The real Windows build number (Environment.OSVersion lies without a manifest entry).</summary>
+        public static readonly int WindowsBuild = ReadBuild();
+
+        private static int ReadBuild()
+        {
+            try
+            {
+                var v = new OSVERSIONINFOEX { Size = Marshal.SizeOf(typeof(OSVERSIONINFOEX)) };
+                return RtlGetVersion(ref v) == 0 ? v.Build : 0;
+            }
+            catch { return 0; }
+        }
+
+        /// <summary>
+        /// WDA_EXCLUDEFROMCAPTURE (hide one of our windows from screen grabs while it stays on screen) exists from
+        /// Windows 10 version 2004 (build 19041). Before that the same call "succeeds" but blacks the window out
+        /// of every capture instead, so it must not be used at all there.
+        /// </summary>
+        public static bool CanExcludeFromCapture { get { return WindowsBuild >= 19041; } }
         [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr hWnd, uint cmd);
         public const uint GW_OWNER = 4;
         [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT r);

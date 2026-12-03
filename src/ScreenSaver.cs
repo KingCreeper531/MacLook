@@ -74,7 +74,12 @@ namespace MacLook
                     watch.Tick += (s, e) => WatchTick();
                 }
                 watch.Start();
-                if (!sessionHooked) { SystemEvents.SessionSwitch += OnSessionSwitch; sessionHooked = true; }
+                if (!sessionHooked)
+                {
+                    SystemEvents.SessionSwitch += OnSessionSwitch;
+                    SystemEvents.DisplaySettingsChanged += OnDisplaysChanged;
+                    sessionHooked = true;
+                }
             }
             catch (Exception ex) { Program.Log(ex); }
         }
@@ -85,7 +90,12 @@ namespace MacLook
             try
             {
                 if (watch != null) watch.Stop();
-                if (sessionHooked) { SystemEvents.SessionSwitch -= OnSessionSwitch; sessionHooked = false; }
+                if (sessionHooked)
+                {
+                    SystemEvents.SessionSwitch -= OnSessionSwitch;
+                    SystemEvents.DisplaySettingsChanged -= OnDisplaysChanged;
+                    sessionHooked = false;
+                }
             }
             catch (Exception ex) { Program.Log(ex); }
             CloseNow();
@@ -284,6 +294,13 @@ namespace MacLook
                     if (lighting == "auto" && !exiting) w.SetLighting("auto", Now);   // crossing 5:00, 10:00, 17:00 or 21:00 cross-fades
                     w.KeepOnTop();
                 }
+                // Another app took the focus (a launcher, a notification): take it back, so a key pressed to
+                // wake the screen can't type into a window that's hidden behind us.
+                if (!exiting && !OwnsForeground())
+                {
+                    var main = windows.Find(x => x.Primary) ?? windows[0];
+                    Native.SetForegroundWindow(main.Handle);
+                }
             }
             catch (Exception ex) { Program.Log(ex); }
         }
@@ -317,6 +334,8 @@ namespace MacLook
             {
                 int minutes = Settings.ScreenSaverMinutes;
                 if (minutes <= 0 || windows.Count > 0 || locked || Program.IsFullscreen) return;
+                // A video, a call or a presentation keeps the screen on without any typing: leave it alone.
+                if (ScreenKeptOn() || ForegroundIsFullscreen()) return;
                 var lii = new LASTINPUTINFO { cbSize = (uint)Marshal.SizeOf(typeof(LASTINPUTINFO)) };
                 if (!GetLastInputInfo(ref lii)) return;
                 uint idle = unchecked((uint)Environment.TickCount - lii.dwTime);
@@ -326,6 +345,59 @@ namespace MacLook
                 Show();
             }
             catch (Exception ex) { Program.Log(ex); }
+        }
+
+        [DllImport("powrprof.dll")] private static extern uint CallNtPowerInformation(int level, IntPtr input, int inputLength, out uint state, int stateLength);
+        private const int SystemExecutionState = 16;
+        private const uint ES_DISPLAY_REQUIRED = 2;
+
+        /// <summary>Some app has asked Windows to keep the display on (video players, browsers playing video, calls).</summary>
+        private static bool ScreenKeptOn()
+        {
+            try
+            {
+                uint state;
+                return CallNtPowerInformation(SystemExecutionState, IntPtr.Zero, 0, out state, 4) == 0 && (state & ES_DISPLAY_REQUIRED) != 0;
+            }
+            catch { return false; }
+        }
+
+        [StructLayout(LayoutKind.Sequential)] private struct MONITORINFO { public int cbSize; public Native.RECT rcMonitor, rcWork; public uint dwFlags; }
+        [DllImport("user32.dll")] private static extern IntPtr MonitorFromWindow(IntPtr h, uint flags);
+        [DllImport("user32.dll")] private static extern bool GetMonitorInfo(IntPtr m, ref MONITORINFO info);
+
+        /// <summary>The active window fills its whole monitor (a game or video on any screen, not just the main one).</summary>
+        private static bool ForegroundIsFullscreen()
+        {
+            try
+            {
+                IntPtr fg = Native.GetForegroundWindow();
+                if (fg == IntPtr.Zero || WindowTracker.IsOwn(fg) || WindowTracker.IsShellWindow(fg)) return false;
+                Native.RECT r;
+                if (!Native.GetWindowRect(fg, out r)) return false;
+                var mi = new MONITORINFO { cbSize = Marshal.SizeOf(typeof(MONITORINFO)) };
+                if (!GetMonitorInfo(MonitorFromWindow(fg, 2 /* nearest */), ref mi)) return false;
+                return r.Left <= mi.rcMonitor.Left && r.Top <= mi.rcMonitor.Top && r.Right >= mi.rcMonitor.Right && r.Bottom >= mi.rcMonitor.Bottom;
+            }
+            catch { return false; }
+        }
+
+        /// <summary>A monitor came, went or moved (they often drop out while idle): cover the new layout.</summary>
+        private static void OnDisplaysChanged(object sender, EventArgs e)
+        {
+            var d = ui;
+            if (d == null) return;
+            d.BeginInvoke(new Action(() =>
+            {
+                try
+                {
+                    if (windows.Count == 0 || exiting) return;
+                    string st = style, li = lighting;
+                    CloseNow();
+                    Open(st, li);
+                }
+                catch (Exception ex) { Program.Log(ex); }
+            }));
         }
 
         /// <summary>Locked or switched away: the saver can't be seen, so stop drawing it.</summary>
@@ -359,7 +431,7 @@ namespace MacLook
         private static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
         [DllImport("user32.dll")] private static extern bool SetLayeredWindowAttributes(IntPtr h, uint key, byte alpha, uint flags);
         [DllImport("user32.dll")] private static extern bool SetWindowDisplayAffinity(IntPtr h, uint affinity);
-        private const uint WDA_EXCLUDEFROMCAPTURE = 0x11;   // Windows 10 2004+; harmlessly fails before
+        private const uint WDA_EXCLUDEFROMCAPTURE = 0x11;   // Windows 10 2004+ only (Native.CanExcludeFromCapture)
 
         public readonly bool Primary;
         private readonly System.Drawing.Rectangle bounds;
@@ -493,7 +565,7 @@ namespace MacLook
                 SetAlpha(0);
                 // Invisible to screen grabs: the Dock and menu bar keep refracting the quiet desktop behind us
                 // (not a moving landscape they would re-render all night), and Dock.Intro's photo is clean.
-                SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+                if (Native.CanExcludeFromCapture) SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
                 // Exact device pixels, whatever the rounding of the DIP size.
                 Native.SetWindowPos(hwnd, HWND_TOPMOST, bounds.X, bounds.Y, bounds.Width, bounds.Height, SWP_NOACTIVATE);
             }

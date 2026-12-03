@@ -206,6 +206,8 @@ namespace MacLook
         private void Zoom(double from, double to, int ms, IEasingFunction ease)
         {
             var a = new DoubleAnimation(from, to, TimeSpan.FromMilliseconds(ms)) { EasingFunction = ease };
+            // Photo glass is placed from where the window is on screen: place it again once the zoom settles.
+            if (to == 1) a.Completed += (s, e) => { if (!fadingOut && IsVisible) ApplyGlass(); };
             zoom.BeginAnimation(ScaleTransform.ScaleXProperty, a);
             zoom.BeginAnimation(ScaleTransform.ScaleYProperty, a);
         }
@@ -255,6 +257,8 @@ namespace MacLook
                 fadingOut = false;
                 BeginAnimation(OpacityProperty, null);
                 Opacity = 1;
+                // The close zoom was shrinking it too: grow back from wherever it got to.
+                Zoom(zoom.ScaleX, 1, 200, new BackEase { Amplitude = 0.25, EasingMode = EasingMode.EaseOut });
             }
             if (!IsVisible)
             {

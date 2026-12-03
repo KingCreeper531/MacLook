@@ -489,7 +489,7 @@ namespace MacLook
                     // Click-through, never focused, not in Alt+Tab.
                     Native.SetWindowLongPtr(hwnd, Native.GWL_EXSTYLE, new IntPtr(ex | WS_EX_TRANSPARENT | Native.WS_EX_NOACTIVATE | Native.WS_EX_TOOLWINDOW));
                     // Our own frame stays out of the screen pictures the frost is made from (Windows 10 2004+).
-                    try { SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE); } catch { }
+                    try { if (Native.CanExcludeFromCapture) SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE); } catch { }
                 };
                 new WindowInteropHelper(this).EnsureHandle();
             }

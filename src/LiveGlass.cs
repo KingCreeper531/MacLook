@@ -40,7 +40,8 @@ namespace MacLook
         private const uint WINEVENT_SKIPOWNPROCESS = 2;
 
         /// <summary>This Windows can't exclude a window from capture (before Windows 10 2004): use desktop photos.</summary>
-        public static bool Unsupported { get; private set; }
+        public static bool Unsupported { get { return refused || !Native.CanExcludeFromCapture; } }
+        private static bool refused;
 
         private static readonly List<LiveGlass> all = new List<LiveGlass>();
         private static readonly List<IntPtr> hooks = new List<IntPtr>();
@@ -53,7 +54,9 @@ namespace MacLook
         private readonly DispatcherTimer timer;
         private IntPtr hwnd;
         private bool busy, dirty = true;
-        private long lastSig;
+        private long lastSig;          // UI thread only
+        private int generation;        // bumped by Invalidate, so a grab already in flight can't undo it
+        private Native.RECT placed, grabbedAt;   // where the surface is now / was at the last grab (screen px)
         private DateTime lastGrab = DateTime.MinValue;
         private Native.RECT watch;   // screen area whose changes matter to this surface
 
@@ -82,7 +85,7 @@ namespace MacLook
         }
 
         /// <summary>Something changed on our side (theme, glass settings, size): render again on the next tick.</summary>
-        public void Invalidate() { lastSig = 0; dirty = true; }
+        public void Invalidate() { lastSig = 0; generation++; dirty = true; }
 
         /// <summary>Re-grab everything soon (e.g. the wallpaper changed).</summary>
         public static void InvalidateAll() { foreach (var g in all) g.Invalidate(); }
@@ -104,22 +107,35 @@ namespace MacLook
             foreach (var g in all.ToArray()) g.timer.Stop();
         }
 
+        // Where app windows last were, so a window that hides or closes (and has no rect any more) can still be
+        // placed. Only top-level windows are tracked: controls inside apps don't change what's behind the glass.
+        private static readonly Dictionary<IntPtr, Native.RECT> known = new Dictionary<IntPtr, Native.RECT>();
+        private const int MaxKnown = 4000;
+
         private static void OnWinEvent(IntPtr hook, uint ev, IntPtr h, int idObject, int idChild, uint thread, uint time)
         {
             // Called from inside the message loop: nothing may escape from here.
             try
             {
                 if (idObject != 0 || h == IntPtr.Zero || all.Count == 0) return;
-                bool gone = ev == EVENT_OBJECT_DESTROY || ev == EVENT_OBJECT_HIDE;
-                // Controls moving inside an app (scrolling, layout) don't change what's behind the glass.
-                if (!gone && GetAncestor(h, 2 /* GA_ROOT */) != h) return;
                 Native.RECT r;
-                bool known = GetWindowRect(h, out r) && r.Right > r.Left;
+                if (ev == EVENT_OBJECT_DESTROY || ev == EVENT_OBJECT_HIDE)
+                {
+                    // Gone: only windows we saw on screen matter (not tooltips, controls, hidden helpers).
+                    if (!known.TryGetValue(h, out r)) return;
+                    known.Remove(h);
+                }
+                else
+                {
+                    if (GetAncestor(h, 2 /* GA_ROOT */) != h) return;
+                    if (!GetWindowRect(h, out r) || r.Right <= r.Left) return;
+                    if (known.Count > MaxKnown) known.Clear();
+                    known[h] = r;
+                }
                 foreach (var g in all)
                 {
                     if (g.dirty) continue;
-                    // A window that's gone (no rect any more) may have been anywhere: check everything.
-                    if (!known || (r.Left < g.watch.Right && r.Right > g.watch.Left && r.Top < g.watch.Bottom && r.Bottom > g.watch.Top))
+                    if (r.Left < g.watch.Right && r.Right > g.watch.Left && r.Top < g.watch.Bottom && r.Bottom > g.watch.Top)
                         g.dirty = true;
                 }
             }
@@ -132,8 +148,6 @@ namespace MacLook
             try
             {
                 if (busy || Unsupported || !Settings.LiveGlass || !win.IsVisible || !active()) return;
-                bool due = dirty || (DateTime.Now - lastGrab).TotalMilliseconds >= IdleRefreshMs;
-                if (!due) return;
                 if (hwnd == IntPtr.Zero) hwnd = new WindowInteropHelper(win).Handle;
                 if (hwnd == IntPtr.Zero) return;
                 var src = PresentationSource.FromVisual(target);
@@ -144,6 +158,13 @@ namespace MacLook
                 int x = (int)Math.Round(tl.X), y = (int)Math.Round(tl.Y);
                 int w = (int)Math.Round(target.ActualWidth * m.M11), h = (int)Math.Round(target.ActualHeight * m.M22);
                 double radius = target.CornerRadius.TopLeft * m.M11;
+
+                // The surface itself moving (sliding in, zooming open, being dragged): wait until it has stopped,
+                // then grab where it ended up. Our own windows raise no events, so this is how we notice.
+                var now = new Native.RECT { Left = x, Top = y, Right = x + w, Bottom = y + h };
+                if (!Same(now, placed)) { placed = now; return; }
+                bool due = dirty || !Same(now, grabbedAt) || (DateTime.Now - lastGrab).TotalMilliseconds >= IdleRefreshMs;
+                if (!due) return;
                 var s = style();
 
                 // Grab a little more than the surface (the blur and the curved edge look past it), kept on screen.
@@ -159,12 +180,16 @@ namespace MacLook
                 busy = true;
                 dirty = false;
                 lastGrab = DateTime.Now;
+                grabbedAt = now;
+                long prevSig = lastSig;
+                int gen = generation;
                 IntPtr me = hwnd;
                 var ui = win.Dispatcher;
                 ThreadPool.QueueUserWorkItem(_ =>
                 {
                     BitmapSource img = null;
                     bool failed = false;
+                    long sig = 0;
                     try
                     {
                         Pix pix = null;
@@ -184,12 +209,8 @@ namespace MacLook
                         }
                         if (pix != null)
                         {
-                            long sig = Signature(pix) ^ shape;
-                            if (sig != lastSig)
-                            {
-                                lastSig = sig;
-                                img = GlassFx.Render(pix, x, y, w, h, radius, s);
-                            }
+                            sig = Signature(pix) ^ shape;
+                            if (sig != prevSig) img = GlassFx.Render(pix, x, y, w, h, radius, s);
                         }
                     }
                     catch (Exception ex) { Program.Log(ex); }
@@ -199,13 +220,15 @@ namespace MacLook
                         busy = false;
                         if (failed)
                         {
-                            if (Unsupported) return;
-                            // Older Windows: every surface goes back to the desktop photo.
-                            Unsupported = true;
+                            if (refused) return;
+                            // Windows refused: every surface goes back to the desktop photo.
+                            refused = true;
                             Program.Log("Live glass isn't supported on this version of Windows; using a desktop photo instead");
                             Program.RefreshGlass();
                             return;
                         }
+                        // Remember what's on show, unless an Invalidate came in meanwhile (then render again next time).
+                        if (sig != 0 && gen == generation) lastSig = sig;
                         if (img == null) return;
                         var brush = new ImageBrush(img) { Stretch = Stretch.Fill };
                         brush.Freeze();
@@ -214,6 +237,11 @@ namespace MacLook
                 });
             }
             catch (Exception ex) { busy = false; Program.Log(ex); }
+        }
+
+        private static bool Same(Native.RECT a, Native.RECT b)
+        {
+            return a.Left == b.Left && a.Top == b.Top && a.Right == b.Right && a.Bottom == b.Bottom;
         }
 
         /// <summary>A cheap fingerprint of the grabbed pixels (a few thousand samples).</summary>

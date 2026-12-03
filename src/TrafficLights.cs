@@ -534,7 +534,8 @@ namespace MacLook
             }
             if (left >= 0) return Math.Max(0, right - left);
 
-            // 2. Drawn by the app: read the strip without our patch on it.
+            // 2. Drawn by the app: read the strip without our patch on it (only possible on Windows 10 2004+).
+            if (!Native.CanExcludeFromCapture) return 0;
             Pix strip;
             try
             {

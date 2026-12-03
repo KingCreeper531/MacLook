@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Windows;
@@ -8,60 +9,106 @@ using System.Windows.Threading;
 namespace MacLook
 {
     /// <summary>
-    /// Closes a popover-style window when you click anywhere outside it, like macOS menus and panels.
-    /// Polls the mouse buttons only while the window is visible (no global hook, nothing to clean up).
+    /// Closes a popover-style window when you click or tap anywhere outside it, like macOS menus and panels.
+    /// A low-level mouse hook is installed only while at least one such window is open (so even a quick
+    /// touchpad or touch tap is seen), and removed again as soon as they're all closed.
     /// </summary>
     internal static class ClickAway
     {
-        [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int vk);
+        [StructLayout(LayoutKind.Sequential)] private struct MSLLHOOKSTRUCT { public Native.POINT pt; public uint mouseData, flags, time; public IntPtr extra; }
+        private delegate IntPtr LowLevelProc(int code, IntPtr wParam, IntPtr lParam);
+        [DllImport("user32.dll", SetLastError = true)] private static extern IntPtr SetWindowsHookEx(int id, LowLevelProc proc, IntPtr module, uint thread);
+        [DllImport("user32.dll")] private static extern bool UnhookWindowsHookEx(IntPtr hook);
+        [DllImport("user32.dll")] private static extern IntPtr CallNextHookEx(IntPtr hook, int code, IntPtr wParam, IntPtr lParam);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr GetModuleHandle(string name);
         [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(Native.POINT p);
         [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr h, uint flags);
         [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr h, out Native.RECT r);
 
-        private const int VK_LBUTTON = 1, VK_RBUTTON = 2, VK_MBUTTON = 4, PollMs = 25;
-        private const uint GA_ROOT = 2;
+        private const int WH_MOUSE_LL = 14;
+        private const int WM_LBUTTONDOWN = 0x201, WM_RBUTTONDOWN = 0x204, WM_MBUTTONDOWN = 0x207, WM_XBUTTONDOWN = 0x20B;
+        private const uint GA_ROOT = 2, GW_OWNER = 4;
         private static readonly uint ownPid = (uint)Process.GetCurrentProcess().Id;
+
+        private class Watched { public Window W; public Action Close; public int OpenedAt; }
+        private static readonly List<Watched> watched = new List<Watched>();
+        private static IntPtr hook;
+        private static LowLevelProc proc;   // kept alive: the hook calls it from native code
 
         public static void Watch(Window w, Action close)
         {
-            var timer = new DispatcherTimer(DispatcherPriority.Normal) { Interval = TimeSpan.FromMilliseconds(PollMs) };
-            bool wasDown = true;   // a button already held when we open (the click that opened us) doesn't count
-            timer.Tick += (s, e) =>
-            {
-                try
-                {
-                    bool down = Pressed(VK_LBUTTON) || Pressed(VK_RBUTTON) || Pressed(VK_MBUTTON);
-                    bool fresh = down && !wasDown;
-                    wasDown = down;
-                    if (!fresh || !w.IsVisible) return;
-                    Native.POINT p;
-                    if (!Native.GetCursorPos(out p)) return;
-                    var me = new WindowInteropHelper(w).Handle;
-                    Native.RECT r;
-                    if (GetWindowRect(me, out r) && p.X >= r.Left && p.X < r.Right && p.Y >= r.Top && p.Y < r.Bottom) return;
-                    // Our own menus and popups (e.g. a right-click menu opened from the panel) aren't "outside".
-                    // The menu bar and Dock are, so clicking them closes the panel like on a Mac.
-                    var root = GetAncestor(WindowFromPoint(p), GA_ROOT);
-                    uint pid;
-                    Native.GetWindowThreadProcessId(root, out pid);
-                    if (pid == ownPid && !IsBar(root)) return;
-                    close();
-                }
-                catch (Exception ex) { Program.Log(ex); }
-            };
-            w.IsVisibleChanged += (s, e) =>
-            {
-                if (w.IsVisible) { wasDown = true; timer.Start(); }
-                else timer.Stop();
-            };
+            var item = new Watched { W = w, Close = close };
+            watched.Add(item);
+            w.IsVisibleChanged += (s, e) => { if (w.IsVisible) item.OpenedAt = Environment.TickCount; Update(); };
         }
 
-        private static bool Pressed(int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; }
-
-        private static bool IsBar(IntPtr h)
+        private static void Update()
         {
-            return (Program.MenuBar != null && h == new WindowInteropHelper(Program.MenuBar).Handle)
-                || (Program.Dock != null && h == new WindowInteropHelper(Program.Dock).Handle);
+            bool any = watched.Exists(x => x.W.IsVisible);
+            if (any && hook == IntPtr.Zero && !Program.Headless)
+            {
+                proc = OnMouse;
+                hook = SetWindowsHookEx(WH_MOUSE_LL, proc, GetModuleHandle(null), 0);
+                if (hook == IntPtr.Zero) Program.Log("Click-away: mouse hook unavailable (" + Marshal.GetLastWin32Error() + ")");
+            }
+            else if (!any && hook != IntPtr.Zero)
+            {
+                UnhookWindowsHookEx(hook);
+                hook = IntPtr.Zero;
+            }
+        }
+
+        private static IntPtr OnMouse(int code, IntPtr wParam, IntPtr lParam)
+        {
+            try
+            {
+                int msg = wParam.ToInt32();
+                if (code >= 0 && (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN || msg == WM_XBUTTONDOWN))
+                {
+                    var info = (MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(MSLLHOOKSTRUCT));
+                    var pt = info.pt;
+                    int when = unchecked((int)info.time);
+                    // Decide and close after the hook returns: a low-level hook must answer quickly, and the click
+                    // itself must go through untouched.
+                    Application.Current.Dispatcher.BeginInvoke(new Action(() => Pressed(pt, when)), DispatcherPriority.Normal);
+                }
+            }
+            catch { }
+            return CallNextHookEx(hook, code, wParam, lParam);
+        }
+
+        private static void Pressed(Native.POINT p, int when)
+        {
+            try
+            {
+                IntPtr root = GetAncestor(WindowFromPoint(p), GA_ROOT);
+                foreach (var item in watched.ToArray())
+                {
+                    if (!item.W.IsVisible) continue;
+                    if (unchecked(when - item.OpenedAt) < 0) continue;   // the press that opened it
+                    IntPtr me = new WindowInteropHelper(item.W).Handle;
+                    if (Inside(p, root, me)) continue;
+                    item.Close();
+                }
+            }
+            catch (Exception ex) { Program.Log(ex); }
+        }
+
+        /// <summary>The click landed on the panel, or on one of its own menus / popups.</summary>
+        private static bool Inside(Native.POINT p, IntPtr root, IntPtr me)
+        {
+            Native.RECT r;
+            if (root == me && GetWindowRect(me, out r) && p.X >= r.Left && p.X < r.Right && p.Y >= r.Top && p.Y < r.Bottom) return true;
+            uint pid;
+            Native.GetWindowThreadProcessId(root, out pid);
+            if (pid != ownPid) return false;
+            // A right-click menu, a combo box's list: WPF shows those in a popup window of their own.
+            var src = HwndSource.FromHwnd(root);
+            if (src != null && src.RootVisual != null && src.RootVisual.GetType().Name == "PopupRoot") return true;
+            // A window the panel owns (a dialog it opened).
+            for (IntPtr o = Native.GetWindow(root, GW_OWNER); o != IntPtr.Zero; o = Native.GetWindow(o, GW_OWNER))
+                if (o == me) return true;
+            return false;
         }
     }
 }
