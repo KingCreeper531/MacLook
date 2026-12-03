@@ -379,6 +379,16 @@ namespace MacLook
                         lock (report) report.Add(label + ": " + string.Join(", ", parts.ToArray()));
                     };
                     state("before");
+                    // Both switcher styles while three apps are open (live previews don't show in pictures).
+                    foreach (var style in new[] { "windows", "apps" })
+                    {
+                        string st = style;
+                        ui.Invoke(new Action(() => { keepSwitcher = Settings.SwitcherStyle; Settings.SwitcherStyle = st; Program.Switcher.Open(false); }));
+                        System.Threading.Thread.Sleep(700);
+                        ui.Invoke(new Action(() => { Shot(Program.Switcher, "switcher-" + st); Program.Switcher.Next(); }));
+                        System.Threading.Thread.Sleep(400);
+                        ui.Invoke(new Action(() => { Shot(Program.Switcher, "switcher-" + st + "-next"); Program.Switcher.Cancel(); Settings.SwitcherStyle = keepSwitcher; }));
+                    }
                     ui.Invoke(new Action(() => { Settings.StageManager = true; StageManager.Start(); }));
                     System.Threading.Thread.Sleep(2500);
                     state("Stage Manager on");
@@ -571,6 +581,7 @@ namespace MacLook
 
         private static bool keepAutoHide = true;
         private static string keepStyle = "transparent";
+        private static string keepSwitcher = "windows";
 
         private static void Finish()
         {

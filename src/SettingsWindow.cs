@@ -862,6 +862,8 @@ namespace MacLook
                     Toggle(Settings.ScreenshotShortcuts, v => Settings.ScreenshotShortcuts = v)),
                 Row("Force Quit", "Ctrl+Alt+Esc opens Force Quit Applications.", Toggle(Settings.ForceQuitShortcut, v => Settings.ForceQuitShortcut = v)),
                 Row("Window switcher (Alt+Tab)", "Every open window as a live glass card. Hold Alt, press Tab to move, let go to switch.", Toggle(Settings.SwitcherAltTab, v => Settings.SwitcherAltTab = v)),
+                Row("Switcher style", "Windows: a live card for every window. Apps: a row of app icons, like Command-Tab on a Mac.",
+                    Segmented(new[] { "Windows", "Apps" }, new[] { "windows", "apps" }, Settings.SwitcherStyle, v => Settings.SwitcherStyle = v)),
                 Row("Other shortcuts", "Spotlight: Alt+Space    Mission Control: Ctrl+Alt+Up    Launchpad: Windows key", null)));
         }
         private void About()

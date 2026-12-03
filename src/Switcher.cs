@@ -108,11 +108,13 @@ namespace MacLook
             if (hwnd == IntPtr.Zero) new WindowInteropHelper(this).EnsureHandle();
             var wins = WindowTracker.Enumerate();
             if (wins.Count == 0) return;
+            var screen = System.Windows.Forms.Screen.PrimaryScreen.Bounds;
+            double sw = screen.Width / scale, sh = screen.Height / scale;
+            appsMode = Settings.SwitcherStyle == "apps";
+            if (appsMode) { OpenApps(wins, backwards, sw, sh); return; }
             if (wins.Count > MaxCards) wins = wins.Take(MaxCards).ToList();
 
             int n = wins.Count;
-            var screen = System.Windows.Forms.Screen.PrimaryScreen.Bounds;
-            double sw = screen.Width / scale, sh = screen.Height / scale;
             int maxCols = Math.Max(1, (int)((sw - 160) / CellW));
             int cols = Math.Min(n, Math.Min(MaxCols, maxCols));
             int rows = (int)Math.Ceiling(n / (double)cols);
@@ -183,6 +185,10 @@ namespace MacLook
                 }
                 cards.Add(card);
             }
+            ring.Visibility = Visibility.Visible;
+            footerIcon.Visibility = Visibility.Visible;
+            footerApp.Visibility = Visibility.Visible;
+            footerTitle.FontSize = 15;
             canvas.Children.Add(ring);
             canvas.Children.Add(footer);
 
@@ -190,6 +196,63 @@ namespace MacLook
             index = n > 1 ? (backwards ? n - 1 : 1) : 0;
             MoveRing(false);
             StartAnim();
+        }
+
+        // ------------------------------------------------------------------ apps style (like macOS Command-Tab)
+        private bool appsMode;
+        private const double AppIcon = 112, AppPad = 14;
+
+        /// <summary>
+        /// One icon per app (its most recent window is the one you switch to), in a single row on a rounded glass
+        /// panel; the chosen app sits on a soft light square and its name shows below, like Command-Tab on a Mac.
+        /// </summary>
+        private void OpenApps(List<AppWindow> wins, bool backwards, double sw, double sh)
+        {
+            var apps = wins.GroupBy(x => x.GroupKey).Select(g => g.First()).Take(MaxCards * 2).ToList();
+            int n = apps.Count;
+            // Shrink the icons when there are many apps, so the row always fits the screen (as macOS does).
+            double icon = Math.Max(48, Math.Min(AppIcon, (sw - 200) / n - 2 * AppPad));
+            double cell = icon + 2 * AppPad;
+            double w = n * cell + 2 * Pad, h = cell + 2 * Pad + 30;
+            Width = w; Height = h;
+            Left = (sw - w) / 2; Top = (sh - h) / 2 - 20;
+
+            var snap = ScreenCapture.CaptureRegion((int)(Left * scale), (int)(Top * scale), (int)(w * scale), (int)(h * scale));
+            if (snap != null)
+            {
+                var glass = GlassFx.Render(snap, snap.X, snap.Y, snap.W, snap.H, 0, GlassStyles.Panel);
+                Background = new ImageBrush(glass) { Stretch = Stretch.Fill };
+            }
+
+            foreach (var c in cards) if (c.Thumb != IntPtr.Zero) Native.DwmUnregisterThumbnail(c.Thumb);
+            cards.Clear();
+            canvas.Children.Clear();
+            Show();
+
+            var now = DateTime.Now;
+            for (int i = 0; i < n; i++)
+            {
+                var box = new Rect(Pad + i * cell, Pad, cell, cell);
+                var tile = new Rect(box.X + 4, box.Y + 4, box.Width - 8, box.Height - 8);
+                var card = new Card { W = apps[i], Box = box, Tile = tile, Start = now.AddMilliseconds(i * 20) };
+                card.TileView = new Border { Width = tile.Width, Height = tile.Height, CornerRadius = new CornerRadius(18), Background = Brushes.Transparent };
+                Canvas.SetLeft(card.TileView, tile.X); Canvas.SetTop(card.TileView, tile.Y);
+                canvas.Children.Add(card.TileView);
+                var img = new Image { Source = IconStyler.Get(apps[i].ShellTarget, 256), Width = icon, Height = icon };
+                RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
+                Canvas.SetLeft(img, box.X + AppPad); Canvas.SetTop(img, box.Y + AppPad);
+                canvas.Children.Add(img);
+                cards.Add(card);
+            }
+            ring.Visibility = Visibility.Collapsed;
+            footerIcon.Visibility = Visibility.Collapsed;
+            footerApp.Visibility = Visibility.Collapsed;
+            footerTitle.FontSize = 14;
+            canvas.Children.Add(footer);
+
+            IsOpen = true;
+            index = n > 1 ? (backwards ? n - 1 : 1) : 0;
+            MoveRing(false);
         }
 
         private void StartAnim()
@@ -260,6 +323,18 @@ namespace MacLook
             StartAnim();
 
             var c = cards[index];
+            if (appsMode)
+            {
+                // The chosen app sits on a soft light square; its name shows centred below the row.
+                for (int i = 0; i < cards.Count; i++)
+                    cards[i].TileView.Background = i == index ? new SolidColorBrush(Color.FromArgb(Theme.Dark ? (byte)60 : (byte)110, 255, 255, 255)) : Brushes.Transparent;
+                footerTitle.Text = WindowTracker.DisplayName(c.W);
+                footerTitle.MaxWidth = Width - 40;
+                footer.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+                Canvas.SetLeft(footer, (Width - Math.Min(footer.DesiredSize.Width, Width - 40)) / 2);
+                Canvas.SetTop(footer, Height - 38);
+                return;
+            }
             ring.Width = c.Tile.Width + 4; ring.Height = c.Tile.Height + 4;
             double x = c.Tile.X - 2, y = c.Tile.Y - 2;
             var ease = new BackEase { Amplitude = 0.25, EasingMode = EasingMode.EaseOut };
@@ -293,6 +368,8 @@ namespace MacLook
             Rect from = Rect.Empty;
             if (c != null && c.Thumb != IntPtr.Zero)
                 from = new Rect(Left * scale + c.ThumbRect.X, Top * scale + c.ThumbRect.Y, c.ThumbRect.Width, c.ThumbRect.Height);
+            else if (c != null && appsMode)
+                from = new Rect((Left + c.Tile.X) * scale, (Top + c.Tile.Y) * scale, c.Tile.Width * scale, c.Tile.Height * scale);   // grows out of its icon
             CloseSwitcher();
             if (c == null) return;
             Native.ActivateWindow(c.W.Hwnd);
