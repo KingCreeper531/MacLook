@@ -247,6 +247,7 @@ namespace MacLook
         /// </summary>
         private static void SaveList()
         {
+            if (Program.Headless) return;   // self-test: the list on disk is the user's
             var sb = new StringBuilder();
             foreach (var t in tucked)
             {
@@ -270,6 +271,7 @@ namespace MacLook
 
         private static void DeleteList()
         {
+            if (Program.Headless) return;   // self-test: the list on disk is the user's
             try { if (File.Exists(TuckedFile)) File.Delete(TuckedFile); savedList = ""; }
             catch (Exception ex) { Program.Log(ex); savedList = null; }
         }
@@ -281,6 +283,7 @@ namespace MacLook
         /// </summary>
         public static void RestoreAfterCrash()
         {
+            if (Program.Headless) return;   // self-test: the list on disk is the user's
             string[] lines;
             try
             {

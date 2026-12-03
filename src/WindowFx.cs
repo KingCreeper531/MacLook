@@ -89,6 +89,7 @@ namespace MacLook
             foreach (var ev in new[] { EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MINIMIZESTART, EVENT_OBJECT_HIDE })
                 hooks.Add(Native.SetWinEventHook(ev, ev, IntPtr.Zero, proc, 0, 0, WINEVENT_SKIPOWNPROCESS));
             InstallOpenAnimation();
+            try { if (closer == null) closer = new ClosePicture(); } catch (Exception ex) { Program.Log(ex); }   // ready before the first close
             ApplySystemAnimation();
         }
 
@@ -107,6 +108,7 @@ namespace MacLook
         /// </summary>
         public static void ApplySystemAnimation()
         {
+            if (Program.Headless) return;   // self-test: Windows' animation setting is the user's
             var ai = new Native.ANIMATIONINFO { cbSize = (uint)Marshal.SizeOf(typeof(Native.ANIMATIONINFO)) };
             // The original value is remembered on disk, so a crash or forced close can't make "off" look original.
             if (originalMinAnimate < 0 && Settings.OriginalMinAnimate >= 0) originalMinAnimate = Settings.OriginalMinAnimate;
@@ -123,6 +125,7 @@ namespace MacLook
 
         private static void RestoreSystemAnimation()
         {
+            if (Program.Headless) return;
             if (originalMinAnimate < 0) originalMinAnimate = Settings.OriginalMinAnimate;
             if (originalMinAnimate < 0) return;
             var ai = new Native.ANIMATIONINFO { cbSize = (uint)Marshal.SizeOf(typeof(Native.ANIMATIONINFO)), iMinAnimate = originalMinAnimate };
@@ -267,7 +270,7 @@ namespace MacLook
         {
             try
             {
-                if (snapBusy || !Settings.AnimateWindows || h != Native.GetForegroundWindow() || !IsAppWindow(h) || Native.IsIconic(h) || opening.ContainsKey(h)) return;
+                if (snapBusy || !Settings.AnimateWindows || (h != Native.GetForegroundWindow() && !Program.Headless) || !IsAppWindow(h) || Native.IsIconic(h) || opening.ContainsKey(h)) return;
                 snapBusy = true;
                 var ui = System.Windows.Threading.Dispatcher.CurrentDispatcher;
                 var asked = DateTime.Now;
@@ -340,7 +343,82 @@ namespace MacLook
 
         private static void PlayClose(BitmapSource img, Rect from)
         {
+            // A window that's ready and waiting appears within a frame; a new one takes 40-70 ms to create, long
+            // enough to see the desktop blink through where the window just was.
+            if (closer == null) { try { closer = new ClosePicture(); } catch (Exception ex) { Program.Log(ex); } }
+            if (closer != null && closer.Ready) { closer.Play(img, from); return; }
             new GenieOverlay(img, from, from, true).Run();
+        }
+
+        private static ClosePicture closer;
+
+        /// <summary>
+        /// The close animation's window, made once and kept hidden in between, so it can show the closing window's
+        /// picture the instant the real one disappears. The picture shrinks a little toward the centre and fades,
+        /// like closing on a Mac.
+        /// </summary>
+        private sealed class ClosePicture : Window
+        {
+            private const double Duration = 210;
+            private readonly Image image = new Image { Stretch = Stretch.Fill };
+            private readonly ScaleTransform shrink = new ScaleTransform(1, 1);
+            private IntPtr hwnd;
+            private DateTime start;
+            private bool playing;
+
+            public ClosePicture()
+            {
+                WindowStyle = WindowStyle.None; AllowsTransparency = true; Background = Brushes.Transparent;
+                ShowInTaskbar = false; ShowActivated = false; Topmost = true; ResizeMode = ResizeMode.NoResize;
+                image.RenderTransformOrigin = new Point(0.5, 0.5);
+                image.RenderTransform = shrink;
+                Content = image;
+                Left = -32000; Top = -32000; Width = 10; Height = 10;
+                hwnd = new WindowInteropHelper(this).EnsureHandle();
+                long ex = Native.GetWindowLongPtr(hwnd, Native.GWL_EXSTYLE).ToInt64();
+                Native.SetWindowLongPtr(hwnd, Native.GWL_EXSTYLE, new IntPtr(ex | WS_EX_TRANSPARENT | Native.WS_EX_NOACTIVATE | Native.WS_EX_TOOLWINDOW));
+                // Shown once, off screen, so the next Show is instant (no first-time setup).
+                Show();
+                Hide();
+            }
+
+            public bool Ready { get { return !playing; } }
+
+            public void Play(BitmapSource img, Rect frame)
+            {
+                playing = true;
+                var src = HwndSource.FromHwnd(hwnd);
+                double scale = src == null ? 1 : src.CompositionTarget.TransformToDevice.M11;
+                image.Source = img;
+                image.Opacity = 1;
+                shrink.ScaleX = shrink.ScaleY = 1;
+                Left = frame.X / scale; Top = frame.Y / scale; Width = frame.Width / scale; Height = frame.Height / scale;
+                Show();
+                start = DateTime.Now;
+                CompositionTarget.Rendering += OnFrame;
+                MacLook.Smooth.Begin();
+            }
+
+            private void OnFrame(object sender, EventArgs e)
+            {
+                double p = (DateTime.Now - start).TotalMilliseconds / Duration;
+                try
+                {
+                    if (p < 1)
+                    {
+                        double k = 1 - Math.Pow(1 - p, 3);
+                        shrink.ScaleX = shrink.ScaleY = 1 - 0.1 * k;
+                        image.Opacity = 1 - k;
+                        return;
+                    }
+                }
+                catch (Exception ex) { Program.Log(ex); }
+                CompositionTarget.Rendering -= OnFrame;
+                MacLook.Smooth.End();
+                image.Source = null;
+                Hide();
+                playing = false;
+            }
         }
 
         private static void PaintMacButtons(System.Drawing.Graphics g, System.Drawing.Bitmap bmp, IntPtr h)
@@ -786,6 +864,9 @@ namespace MacLook
                     Native.DwmSetWindowAttribute(h, DWMWA_TRANSITIONS_FORCEDISABLED, ref off, 4);
                 }
                 WindowButtons.Poke(h);   // its Mac buttons were held back while it was hidden: show them now
+                // Its first picture for the close animation (the usual one skips windows that are still opening).
+                IntPtr shotOf = h;
+                Launcher.Later(200, () => { if (Native.IsWindow(shotOf) && Native.IsWindowVisible(shotOf)) Snapshot(shotOf); });
             }
             catch (Exception e) { Program.Log(e); }
         }

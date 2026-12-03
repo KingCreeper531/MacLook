@@ -153,6 +153,7 @@ namespace MacLook
         /// </summary>
         private static void ApplySnapOff()
         {
+            if (Program.Headless) return;   // self-test: Windows' Snap setting is the user's
             RestoreLegacy();
             if (originalArranging < 0 && Settings.OriginalDockMoving >= 0) originalArranging = Settings.OriginalDockMoving;
             int on;
@@ -168,6 +169,7 @@ namespace MacLook
 
         private static void RestoreSnap()
         {
+            if (Program.Headless) return;
             RestoreLegacy();
             if (originalArranging < 0) originalArranging = Settings.OriginalDockMoving;
             if (originalArranging < 0) return;

@@ -545,16 +545,17 @@ namespace MacLook
         {
             if (!StillAt(win, at)) return 0;   // moved since we were asked: try again later
             int midY = y + h / 2, right = x + w;
-            // 1. Real caption buttons: where the app's minimize button starts. Trust this only if it answers
-            // "minimize": some custom title bars report just maximize (for Snap layouts) or just close.
-            int left = -1;
+            // 1. Real caption buttons (the app answers "minimize", "maximize" or "close" somewhere in the area): keep
+            // the area Windows reports. Don't measure them by hit-testing: Windows answers with old-style button
+            // sizes (about 104 px for three) while it draws 46 px buttons (146 px), so a measured patch would leave
+            // the left part of the real minimize button showing.
             for (int px = x; px < right; px += Math.Max(2, (int)(3 * sc)))
             {
                 IntPtr hit;
                 if (SendMessageTimeout(win, WM_NCHITTEST, IntPtr.Zero, new IntPtr((midY << 16) | (px & 0xFFFF)), SMTO_ABORTIFHUNG, 60, out hit) == IntPtr.Zero) return 0;
-                if (hit.ToInt32() == HTMINBUTTON) { left = px; break; }
+                int code = hit.ToInt32();
+                if (code == HTMINBUTTON || code == HTMAXBUTTON || code == HTCLOSE) return 0;
             }
-            if (left >= 0) return Math.Max(0, right - left);
 
             // 2. Drawn by the app: read the strip without our patch on it (only possible on Windows 10 2004+),
             // and only if no other window covers it right now.
@@ -579,7 +580,9 @@ namespace MacLook
             int bg = counts.OrderByDescending(kv => kv.Value).First().Key;
             int br = (bg >> 16) & 0xFF, bgg = (bg >> 8) & 0xFF, bb = bg & 0xFF;
             var ink = new bool[strip.W];
-            for (int i = 0; i < strip.W; i++)
+            // Leave out the edges: the window's own 1 px border would count as a "glyph".
+            int edge = Math.Max(3, (int)(4 * sc));
+            for (int i = edge; i < strip.W - edge; i++)
                 for (int j = strip.H / 5; j < strip.H * 4 / 5; j++)
                 {
                     int c = strip.D[j * strip.W + i];
@@ -593,7 +596,11 @@ namespace MacLook
             {
                 bool on = i < strip.W && ink[i];
                 if (on) { if (start < 0) start = i; last = i; }
-                else if (start >= 0 && i - last > gap) { centres.Add((start + last) / 2.0); start = -1; }
+                else if (start >= 0 && i - last > gap)
+                {
+                    if (last - start + 1 >= Math.Max(2, (int)(3 * sc))) centres.Add((start + last) / 2.0);   // a glyph, not a stray line
+                    start = -1;
+                }
             }
             if (centres.Count < 3) return 0;
             double c3 = centres[centres.Count - 1], c2 = centres[centres.Count - 2], c1 = centres[centres.Count - 3];

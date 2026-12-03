@@ -158,7 +158,20 @@ namespace MacLook
                 // Each piece starts on its own, so one failing (e.g. a bad Launchpad cache) can't silently
                 // leave the Windows key, window animations or Mac buttons switched off.
                 Try(AppCatalog.Load);
-                if (Headless) { SelfTest.Run(selftest); return; }   // nothing below touches the user's session
+                if (Headless)
+                {
+                    // Nothing below touches the user's session. With --windows <app>, the window animations and
+                    // Mac buttons run too (they only see this hidden desktop's windows), to test them on that app.
+                    int wa = Array.IndexOf(args, "--windows");
+                    if (wa >= 0 && wa + 1 < args.Length)
+                    {
+                        Try(WindowAnimator.Install);
+                        Try(WindowButtons.Start);
+                        SelfTest.RunWindows(selftest, args[wa + 1], 10);
+                    }
+                    else SelfTest.Run(selftest);
+                    return;
+                }
                 Try(WinKey.Install);
                 Try(WindowAnimator.Install);
                 Try(HotCorners.Start);

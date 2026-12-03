@@ -259,6 +259,169 @@ namespace MacLook
 
         private static string Slug(string s) { return new string(s.ToLowerInvariant().Select(c => char.IsLetterOrDigit(c) ? c : '-').ToArray()); }
 
+        // ------------------------------------------------------------------ window tests (--windows <TestWin.exe>)
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern bool GetLayeredWindowAttributes(IntPtr h, out uint key, out byte alpha, out uint flags);
+
+        /// <summary>
+        /// Opens and closes a test app's window again and again on the hidden desktop, with the real open/close
+        /// animations and Mac buttons running, and records what happened to it every few milliseconds.
+        /// </summary>
+        public static void RunWindows(string folder, string testExe, int rounds)
+        {
+            dir = folder;
+            Directory.CreateDirectory(dir);
+            Program.LogHook = s => { lock (report) { if (s.Contains("Exception") || s.Contains("   at ")) errors.Add(s); else report.Add("  log: " + s); } };
+            var ui = Application.Current.Dispatcher;
+            var t = new System.Threading.Thread(() =>
+            {
+                try
+                {
+                    System.Threading.Thread.Sleep(1500);
+                    for (int i = 1; i <= rounds; i++) Round(testExe, i);
+                }
+                catch (Exception ex) { lock (report) errors.Add("window test: " + ex); }
+                ui.BeginInvoke(new Action(Finish));
+            }) { IsBackground = true };
+            t.Start();
+        }
+
+        private static void Round(string exe, int n)
+        {
+            uint me = (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
+            var p = System.Diagnostics.Process.Start(exe, n.ToString());
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            IntPtr win = IntPtr.Zero;
+            while (win == IntPtr.Zero && clock.ElapsedMilliseconds < 8000) { win = FindTestWindow((uint)p.Id); if (win == IntPtr.Zero) System.Threading.Thread.Sleep(2); }
+            if (win == IntPtr.Zero) { lock (report) report.Add("round " + n + ": test window never appeared"); try { p.Kill(); } catch { } return; }
+
+            // Opening: 2.5 s of samples.
+            long t0 = clock.ElapsedMilliseconds, hiddenFrom = -1, hiddenTo = -1, ovFrom = -1, ovTo = -1, btnFrom = -1;
+            bool everHidden = false, buttonsWhileHidden = false;
+            while (clock.ElapsedMilliseconds - t0 < 2500)
+            {
+                long t = clock.ElapsedMilliseconds - t0;
+                bool hid = IsHidden(win), ov = OverlayUp(me, win), btn = ButtonsUp(me, win);
+                if (hid) { everHidden = true; if (hiddenFrom < 0) hiddenFrom = t; hiddenTo = t; }
+                if (ov) { if (ovFrom < 0) ovFrom = t; ovTo = t; }
+                if (btn && btnFrom < 0) btnFrom = t;
+                if (hid && btn && !ov) buttonsWhileHidden = true;
+                System.Threading.Thread.Sleep(4);
+            }
+            bool endVisible = Native.IsWindowVisible(win) && !IsHidden(win);
+            bool layered = (Native.GetWindowLongPtr(win, Native.GWL_EXSTYLE).ToInt64() & 0x80000) != 0;
+            string cover = Coverage(me, win);
+            string open = everHidden ? ("hidden " + hiddenFrom + "-" + hiddenTo + "ms") : "never hidden";
+            open += ovFrom >= 0 ? ", zoom " + ovFrom + "-" + ovTo + "ms" : ", NO zoom";
+            open += ", buttons from " + btnFrom + "ms" + (buttonsWhileHidden ? " (WHILE HIDDEN)" : "");
+            open += ", end visible=" + endVisible + " layered=" + layered + ", " + cover;
+
+            // Closing: even rounds like the Mac red button (picture held first), odd rounds like the app's own close.
+            if (n % 2 == 0) Application.Current.Dispatcher.Invoke(new Action(() => WindowAnimator.CloseClicked(win)));
+            Native.PostMessage(win, 0x0112 /* WM_SYSCOMMAND */, new IntPtr(0xF060) /* SC_CLOSE */, IntPtr.Zero);
+            long c0 = clock.ElapsedMilliseconds, gone = -1, cFrom = -1, cTo = -1;
+            while (clock.ElapsedMilliseconds - c0 < 900)
+            {
+                long t = clock.ElapsedMilliseconds - c0;
+                if (gone < 0 && (!Native.IsWindow(win) || !Native.IsWindowVisible(win))) gone = t;
+                if (CloseOverlayUp(me)) { if (cFrom < 0) cFrom = t; cTo = t; }
+                System.Threading.Thread.Sleep(3);
+            }
+            string close = cFrom >= 0 ? "close picture " + cFrom + "-" + cTo + "ms (window gone at " + gone + "ms)" : "NO close animation (window gone at " + gone + "ms)";
+            lock (report) report.Add("round " + n + ": " + open + " | " + (n % 2 == 0 ? "red button: " : "app close: ") + close);
+            try { if (!p.WaitForExit(2000)) p.Kill(); } catch { }
+            System.Threading.Thread.Sleep(400);
+        }
+
+        private static IntPtr FindTestWindow(uint pid)
+        {
+            IntPtr found = IntPtr.Zero;
+            Native.EnumWindows((h, l) =>
+            {
+                uint p;
+                Native.GetWindowThreadProcessId(h, out p);
+                if (p == pid && Native.IsWindowVisible(h) && Native.GetWindowTextLength(h) > 0) { found = h; return false; }
+                return true;
+            }, IntPtr.Zero);
+            return found;
+        }
+
+        private static bool IsHidden(IntPtr h)
+        {
+            if ((Native.GetWindowLongPtr(h, Native.GWL_EXSTYLE).ToInt64() & 0x80000) == 0) return false;
+            uint k, f; byte a;
+            return GetLayeredWindowAttributes(h, out k, out a, out f) && a == 0;
+        }
+
+        private static Native.RECT Rect(IntPtr h) { Native.RECT r; Native.GetWindowRect(h, out r); return r; }
+
+        /// <summary>One of our animation pictures about the size of the window (not its button overlay).</summary>
+        private static bool OverlayUp(uint me, IntPtr win)
+        {
+            var w = Rect(win);
+            int ww = w.Right - w.Left;
+            bool up = false;
+            Native.EnumWindows((h, l) =>
+            {
+                uint p;
+                Native.GetWindowThreadProcessId(h, out p);
+                if (p != me || !Native.IsWindowVisible(h) || Native.GetWindow(h, 4) == win) return true;
+                var r = Rect(h);
+                int rw = r.Right - r.Left, rh = r.Bottom - r.Top;
+                if (rw >= ww * 0.8 && rw < ww * 1.3 && rh > 200) { up = true; return false; }
+                return true;
+            }, IntPtr.Zero);
+            return up;
+        }
+
+        private static bool CloseOverlayUp(uint me)
+        {
+            bool up = false;
+            Native.EnumWindows((h, l) =>
+            {
+                uint p;
+                Native.GetWindowThreadProcessId(h, out p);
+                if (p != me || !Native.IsWindowVisible(h)) return true;
+                var r = Rect(h);
+                if (r.Right - r.Left > 600 && r.Bottom - r.Top > 400 && r.Right - r.Left < 2000) { up = true; return false; }
+                return true;
+            }, IntPtr.Zero);
+            return up;
+        }
+
+        private static bool ButtonsUp(uint me, IntPtr win)
+        {
+            bool up = false;
+            Native.EnumWindows((h, l) =>
+            {
+                uint p;
+                Native.GetWindowThreadProcessId(h, out p);
+                if (p == me && Native.IsWindowVisible(h) && Native.GetWindow(h, 4) == win) { up = true; return false; }
+                return true;
+            }, IntPtr.Zero);
+            return up;
+        }
+
+        /// <summary>Does the Mac button patch cover the app's own caption buttons (as Windows reports them)?</summary>
+        private static string Coverage(uint me, IntPtr win)
+        {
+            Native.RECT cb;
+            var w = Rect(win);
+            if (Native.DwmGetWindowAttribute(win, 5, out cb, 16) != 0) return "no caption bounds";
+            int bl = w.Left + cb.Left, br = w.Left + cb.Right, bt = w.Top + cb.Top;
+            IntPtr patch = IntPtr.Zero;
+            Native.EnumWindows((h, l) =>
+            {
+                uint p;
+                Native.GetWindowThreadProcessId(h, out p);
+                if (p == me && Native.IsWindowVisible(h) && Native.GetWindow(h, 4) == win) { patch = h; return false; }
+                return true;
+            }, IntPtr.Zero);
+            if (patch == IntPtr.Zero) return "NO Mac buttons";
+            var r = Rect(patch);
+            return "patch x " + r.Left + "-" + r.Right + " vs app buttons " + bl + "-" + br + (r.Left <= bl + 1 && r.Right >= br - 1 && r.Top <= bt + 1 ? " (covered)" : " (NOT COVERED)");
+        }
+
         private static bool keepAutoHide = true;
 
         private static void Finish()
