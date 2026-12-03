@@ -70,6 +70,12 @@ namespace MacLook
         /// <summary>False when live glass can't work on this PC (then the surfaces use a desktop photo).</summary>
         public bool Working { get { return !Unsupported; } }
 
+        /// <summary>Is the glass picture wanted right now (false: only the brightness behind is, see Behind)?</summary>
+        public Func<bool> GlassWanted;
+
+        /// <summary>Told (on the UI thread) how bright what's behind the surface is, 0..255, whenever it changes.</summary>
+        public Action<double> Behind;
+
         /// <summary>It has put a picture of its own on the surface (until then the surface needs a photo).</summary>
         public bool HasFrame { get; private set; }
 
@@ -186,6 +192,8 @@ namespace MacLook
                 grabbedAt = now;
                 long prevSig = lastSig;
                 int gen = generation;
+                bool wantGlass = GlassWanted == null || GlassWanted();
+                bool wantBrightness = Behind != null;
                 IntPtr me = hwnd;
                 var ui = win.Dispatcher;
                 ThreadPool.QueueUserWorkItem(_ =>
@@ -193,6 +201,7 @@ namespace MacLook
                     BitmapSource img = null;
                     bool failed = false;
                     long sig = 0;
+                    double brightness = -1;
                     try
                     {
                         Pix pix = null;
@@ -213,7 +222,11 @@ namespace MacLook
                         if (pix != null)
                         {
                             sig = Signature(pix) ^ shape;
-                            if (sig != prevSig) img = GlassFx.Render(pix, x, y, w, h, radius, s);
+                            if (sig != prevSig)
+                            {
+                                if (wantGlass) img = GlassFx.Render(pix, x, y, w, h, radius, s);
+                                if (wantBrightness) brightness = BrightnessBehind(pix, x, y, w, h);
+                            }
                         }
                     }
                     catch (Exception ex) { Program.Log(ex); }
@@ -232,6 +245,7 @@ namespace MacLook
                         }
                         // Remember what's on show, unless an Invalidate came in meanwhile (then render again next time).
                         if (sig != 0 && gen == generation) lastSig = sig;
+                        if (brightness >= 0 && Behind != null) { try { Behind(brightness); } catch (Exception ex) { Program.Log(ex); } }
                         if (img == null) return;
                         var brush = new ImageBrush(img) { Stretch = Stretch.Fill };
                         brush.Freeze();
@@ -241,6 +255,22 @@ namespace MacLook
                 });
             }
             catch (Exception ex) { busy = false; Program.Log(ex); }
+        }
+
+        /// <summary>Average brightness (0..255) of the part of the grab right behind the surface.</summary>
+        public static double BrightnessBehind(Pix p, int x, int y, int w, int h)
+        {
+            double sum = 0;
+            int n = 0;
+            int stepX = Math.Max(1, w / 160), stepY = Math.Max(1, h / 12);
+            for (int j = Math.Max(0, y - p.Y); j < Math.Min(p.H, y - p.Y + h); j += stepY)
+                for (int i = Math.Max(0, x - p.X); i < Math.Min(p.W, x - p.X + w); i += stepX)
+                {
+                    int c = p.D[j * p.W + i];
+                    sum += 0.2126 * ((c >> 16) & 0xFF) + 0.7152 * ((c >> 8) & 0xFF) + 0.0722 * (c & 0xFF);
+                    n++;
+                }
+            return n == 0 ? 128 : sum / n;
         }
 
         private static bool Same(Native.RECT a, Native.RECT b)

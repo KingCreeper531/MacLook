@@ -372,13 +372,17 @@ namespace MacLook
             row3.Children.Add(SmallTile(Circle("", false, 34), "Mini Player", () => { HidePanel(); MiniPlayer.Show(); }, new Thickness(5, 0, 0, 0)));
             stack.Children.Add(row3);
 
-            // Display
+            // Display: a brightness slider like the Mac. Screens we can't dim keep the slider (greyed out)
+            // plus a way into Windows' own display settings, so the panel looks the same everywhere.
             var disp = new StackPanel();
             disp.Children.Add(Label("Display", 13, true));
-            var dispRow = new DockPanel { Margin = new Thickness(0, 8, 0, 0) };
-            var dispBtn = Pill("Display Settings…", () => { HidePanel(); Launcher.Open("ms-settings:display"); });
-            dispRow.Children.Add(dispBtn);
-            disp.Children.Add(dispRow);
+            brightSlider = new ElasticSlider("") { Margin = new Thickness(0, 8, 0, 0) };
+            brightSlider.ValueChanged += v => { brightTicket++; Brightness.Set(v); };
+            disp.Children.Add(brightSlider);
+            dispSettings = new DockPanel { Margin = new Thickness(0, 8, 0, 0), Visibility = Visibility.Collapsed };
+            dispSettings.Children.Add(Pill("Display Settings…", () => { HidePanel(); Launcher.Open("ms-settings:display"); }));
+            disp.Children.Add(dispSettings);
+            Brightness.Prime();   // look at the monitors now, in the background, so opening the panel never waits
             var dispModule = Module(disp);
             dispModule.Margin = new Thickness(0, 10, 0, 0);
             stack.Children.Add(dispModule);
@@ -440,6 +444,46 @@ namespace MacLook
 
         private UniformGrid row3;
         private Border stageCircle;
+        private ElasticSlider brightSlider;
+        private DockPanel dispSettings;
+        private int brightTicket;   // bumped on every drag, so a slow hardware read never yanks the slider back
+
+        /// <summary>Slider live and no settings pill when we can dim the screen; greyed out with the pill when we can't.</summary>
+        private void ShowBrightnessState(bool can)
+        {
+            brightSlider.IsEnabled = can;   // a disabled Grid gets no mouse input, so it can't be dragged
+            brightSlider.Opacity = can ? 1 : 0.4;
+            brightSlider.Cursor = can ? Cursors.Hand : Cursors.Arrow;
+            if (!can) brightSlider.Value = 1;
+            dispSettings.Visibility = can ? Visibility.Collapsed : Visibility.Visible;
+        }
+
+        /// <summary>Paint from what we already know, then ask the hardware off the UI thread (DDC/CI reads can take 100 ms).</summary>
+        private void RefreshBrightness()
+        {
+            bool knownCan = Brightness.Known && Brightness.CachedAvailable;
+            ShowBrightnessState(knownCan);
+            if (knownCan) brightSlider.Value = Brightness.Cached;
+            int ticket = brightTicket;
+            System.Threading.ThreadPool.QueueUserWorkItem(x =>
+            {
+                try
+                {
+                    bool can = Brightness.Available;
+                    double v = can ? Brightness.Get() : 1;
+                    Dispatcher.BeginInvoke(new Action(() =>
+                    {
+                        try
+                        {
+                            ShowBrightnessState(can);
+                            if (can && ticket == brightTicket && !brightSlider.IsMouseCaptured) brightSlider.Value = v;
+                        }
+                        catch (Exception ex) { Program.Log(ex); }
+                    }));
+                }
+                catch (Exception ex) { Program.Log(ex); }
+            });
+        }
         private ElasticSlider glassSlider;
         private TextBlock glassName;
         private bool morphQueued;
@@ -549,6 +593,7 @@ namespace MacLook
         {
             volume.Value = Audio.GetVolume();
             UpdateVolumeGlyph();
+            RefreshBrightness();
             stageCircle.SetResourceReference(Border.BackgroundProperty, Settings.StageManager ? "Accent" : "Inactive");
             NowPlaying.Start();   // harmless if already running
             UpdateNowPlaying();

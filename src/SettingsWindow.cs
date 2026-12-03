@@ -666,6 +666,8 @@ namespace MacLook
         private void MenuBarPage()
         {
             page.Children.Add(Group(
+                Row("Menu bar background", "Transparent shows your wallpaper right through, like macOS Tahoe; its text turns dark over light wallpapers. Glass is a frosted Liquid Glass bar.",
+                    Segmented(new[] { "Transparent", "Glass" }, new[] { "transparent", "glass" }, Settings.MenuBarStyle, v => Settings.MenuBarStyle = v)),
                 Row("Show app menus", "File, Edit, View, Window and Help.", Toggle(Settings.ShowAppMenus, v => Settings.ShowAppMenus = v)),
                 Row("Show Wi-Fi", null, Toggle(Settings.ShowWifi, v => Settings.ShowWifi = v)),
                 Row("Show Sound", null, Toggle(Settings.ShowSound, v => Settings.ShowSound = v)),

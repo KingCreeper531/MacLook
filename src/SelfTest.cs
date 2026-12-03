@@ -83,6 +83,14 @@ namespace MacLook
             // Keep the Dock up for the pictures (put back before quitting, so it's never saved).
             Step(2500, () => { keepAutoHide = Settings.DockAutoHide; Settings.DockAutoHide = false; Program.Dock.ShowDock(); });
             Step(900, () => { Shot(Program.MenuBar, "menubar"); Shot(Program.Dock, "dock"); });
+            // Both menu bar styles, and the Dock with auto-hide on (nothing covers it on the test desktop, so it stays up).
+            Step(10, () => { keepStyle = Settings.MenuBarStyle; Settings.MenuBarStyle = "glass"; Program.MenuBar.ApplyGlass(); });
+            Step(1200, () => Shot(Program.MenuBar, "menubar-glass"));
+            Step(10, () => { Settings.MenuBarStyle = "transparent"; Program.MenuBar.ApplyGlass(); });
+            Step(1200, () => Shot(Program.MenuBar, "menubar-transparent"));
+            Step(10, () => { Settings.MenuBarStyle = keepStyle; Program.MenuBar.ApplyGlass(); Settings.DockAutoHide = true; Program.Dock.HideDock(); Program.Dock.ShowDock(); });
+            Step(1500, () => Shot(Program.Dock, "dock-autohide"));
+            Step(10, () => { Settings.DockAutoHide = false; Program.Dock.ShowDock(); });
 
             // Panels.
             Panel(Program.ControlCenter, "control-center");
@@ -562,6 +570,7 @@ namespace MacLook
         }
 
         private static bool keepAutoHide = true;
+        private static string keepStyle = "transparent";
 
         private static void Finish()
         {

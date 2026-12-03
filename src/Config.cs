@@ -246,6 +246,7 @@ namespace MacLook
         public static bool GrayInactiveButtons = false;   // macOS greys the buttons of windows in the background
         public static bool MacSettingsForWindows = true;   // the Dock's Settings icon opens Mac Look's System Settings
         // Liquid Glass, desktop features (2.6)
+        public static string MenuBarStyle = "transparent"; // transparent (like macOS Tahoe) | glass
         public static bool LiveGlass = true;               // the Dock / menu bar glass follows what's behind it, all the time
         public static double GlassClarity = 0.5;          // Control Center slider: 0 = crystal-clear glass, 1 = frosted
         public static string ScreenSaverStyle = "aerial";  // aerial | retro

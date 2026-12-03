@@ -415,6 +415,8 @@ namespace MacLook
 
             Reposition();
             live = new LiveGlass(this, barGlass, () => GlassStyles.MenuBar, () => true);
+            live.GlassWanted = () => !Transparent;
+            live.Behind = OnBehind;
             live.Start();
             if (!Program.Headless && !Native.RegisterHotKey(hwnd, SpotlightHotkeyId, Native.MOD_ALT | Native.MOD_NOREPEAT, Native.VK_SPACE))
                 Program.Log("Alt+Space is already taken by another app; use the magnifier in the menu bar instead.");
@@ -474,9 +476,51 @@ namespace MacLook
         /// <summary>Liquid glass from the desktop snapshot; acrylic if there is no snapshot yet.</summary>
         private LiveGlass live;
 
+        private bool Transparent { get { return Settings.MenuBarStyle != "glass"; } }
+        private bool darkText;
+
+        /// <summary>
+        /// The transparent bar (like macOS Tahoe) shows the wallpaper itself, so its text has to suit what's behind:
+        /// dark over a light wallpaper, light over a dark one, with a little hysteresis so it doesn't flicker.
+        /// </summary>
+        private void OnBehind(double brightness)
+        {
+            if (!Transparent) return;
+            bool dark = darkText ? brightness > 140 : brightness > 168;
+            if (dark == darkText && Resources.Contains("BarFg")) return;
+            darkText = dark;
+            Resources["BarFg"] = new SolidColorBrush(dark ? Color.FromRgb(0x1D, 0x1D, 0x1F) : Color.FromRgb(0xF5, 0xF5, 0xF7));
+            Resources["BarHighlight"] = new SolidColorBrush(dark ? Color.FromArgb(0x24, 0, 0, 0) : Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF));
+            // A soft halo in the opposite colour keeps the text readable over busy wallpapers.
+            barGlass.Child.Effect = new System.Windows.Media.Effects.DropShadowEffect
+            {
+                ShadowDepth = 0, BlurRadius = 5, Opacity = 0.35, RenderingBias = System.Windows.Media.Effects.RenderingBias.Performance,
+                Color = dark ? Colors.White : Colors.Black
+            };
+        }
+
         public void ApplyGlass()
         {
             if (hwnd == IntPtr.Zero || !IsVisible) return;
+            if (Transparent)
+            {
+                // macOS Tahoe: no bar at all, just the menus over the wallpaper. (The window keeps an almost
+                // invisible background so clicks on the bar still land on it.)
+                Native.SetBlur(hwnd, 0, 0);
+                barGlass.Background = Brushes.Transparent;
+                if (live != null && live.Working && Settings.LiveGlass) live.Invalidate();
+                else if (Program.Desktop != null)
+                {
+                    var src = PresentationSource.FromVisual(this);
+                    double s = src == null ? 1 : src.CompositionTarget.TransformToDevice.M11;
+                    OnBehind(LiveGlass.BrightnessBehind(Program.Desktop, (int)(Left * s), (int)(Top * s), (int)(ActualWidth * s), (int)(ActualHeight * s)));
+                }
+                return;
+            }
+            // Liquid Glass bar: the theme's own text colour.
+            Resources.Remove("BarFg");
+            Resources.Remove("BarHighlight");
+            if (barGlass.Child != null) barGlass.Child.Effect = null;
             if (live != null && live.Working && Settings.LiveGlass)
             {
                 // Live glass follows whatever is behind the bar: ask it for a fresh render. Until its first picture
