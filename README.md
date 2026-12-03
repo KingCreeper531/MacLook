@@ -15,7 +15,7 @@ A macOS-style desktop for Windows 11, rendered in liquid glass. One small `.exe`
 - **Glass window frames**: frosted title bars and rounded corners on every app window, including File Explorer.
 - **Window animations**: every window zooms open once it has finished drawing, shrinks away when it closes, and genies into the dock when you minimize it.
 - **Stage Manager**: the window you're using stays in the middle, the others wait in a 3D strip on the left.
-- **Window tiling**: drag a window to the left, right or top edge for a glass preview, let go to fill that part of the screen (Win+Arrow and Snap layouts keep working).
+- **Window tiling**: drag a window to the left, right or top edge for a glass preview, let go to fill that part of the screen. Windows' own drag-to-edge snapping is paused while it's on.
 - **Live Activities** in the menu bar for music and timers (right-click the clock), and a **Music mini player** with album-art colours.
 - **Screen Saver**: an Aerial flight over mountains with Morning / Day / Evening / Night lighting, or Retro vector lines. It's a screen saver, not a lock.
 - **Window switcher (Alt+Tab)**: every open window as a live card on a glass panel, with a gliding highlight; let go to zoom into the window you picked.

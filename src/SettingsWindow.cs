@@ -275,7 +275,7 @@ namespace MacLook
             live.Start();
             Activate();
             Native.SetForegroundWindow(new WindowInteropHelper(this).Handle);
-            Dispatcher.BeginInvoke(new Action(ApplyGlass), DispatcherPriority.Loaded);
+            Dispatcher.BeginInvoke(new Action(() => ApplyGlass(true)), DispatcherPriority.Loaded);
         }
 
         private bool fadingOut;
@@ -299,9 +299,12 @@ namespace MacLook
             BeginAnimation(OpacityProperty, a);
         }
 
-        private void ApplyGlass()
+        private void ApplyGlass() { ApplyGlass(false); }
+
+        /// <summary>fresh: a new photo was just taken (opening): show it while live glass waits for the zoom to end.</summary>
+        private void ApplyGlass(bool fresh)
         {
-            if (LiveOn) { live.Invalidate(); return; }
+            if (LiveOn) { live.Invalidate(); if (!fresh) return; }
             if (snap != null && IsVisible) GlassFx.Apply(glass, snap, GlassStyles.Window);
         }
 
@@ -779,7 +782,7 @@ namespace MacLook
                     Toggle(Settings.GrayInactiveButtons, v => { Settings.GrayInactiveButtons = v; WindowButtons.Refresh(); })),
                 Row("Animate windows", "Genie effect when a window minimizes into the Dock, and a fade when it closes.",
                     Toggle(Settings.AnimateWindows, v => Settings.AnimateWindows = v)),
-                Row("Tile windows at screen edges", "Drag a window to the left or right edge (or the top) to fill that part of the screen, with a glass preview. While on, Windows' own drag-to-edge snapping is paused; Win+Arrow and Snap layouts keep working.",
+                Row("Tile windows at screen edges", "Drag a window to the left or right edge (or the top) to fill that part of the screen, with a glass preview. While on, Windows' own drag-to-edge snapping is paused (Mac Look does the tiling instead).",
                     Toggle(Settings.TilingPreview, v => Settings.TilingPreview = v)),
                 Row("Springy window release", "A window you fling across the screen settles with a small spring.",
                     Toggle(Settings.WindowSpring, v => Settings.WindowSpring = v)),

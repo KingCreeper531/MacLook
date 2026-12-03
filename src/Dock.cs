@@ -185,11 +185,18 @@ namespace MacLook
 
         private LiveGlass live;
 
-        public void ApplyGlass()
+        public void ApplyGlass() { ApplyGlass(false); }
+
+        /// <summary>
+        /// fresh: a new photo of what's behind was just taken (the Dock is sliding in). Live glass only draws once the
+        /// slide has stopped, so the photo covers the slide, and live glass takes over right after.
+        /// </summary>
+        public void ApplyGlass(bool fresh)
         {
             if (!IsVisible || !shown) return;
-            // Live glass keeps itself up to date from what is really behind the Dock: just ask for a fresh render.
-            if (live != null && live.Working && Settings.LiveGlass) { live.Invalidate(); return; }
+            bool liveOn = live != null && live.Working && Settings.LiveGlass;
+            if (liveOn) live.Invalidate();
+            if (liveOn && !fresh && live.HasFrame) return;
             var src = Settings.DockAutoHide ? (localSnap ?? Program.Desktop) : Program.Desktop;
             if (src == null) return;
             GlassFx.Apply(bg, src, GlassStyles.Dock);
@@ -315,7 +322,7 @@ namespace MacLook
             double from = slide.Y;
             slide.BeginAnimation(TranslateTransform.YProperty, null);
             slide.Y = 0;
-            ApplyGlass();
+            ApplyGlass(true);
             slide.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(from, 0, TimeSpan.FromMilliseconds(320))
             {
                 EasingFunction = new BackEase { Amplitude = 0.35, EasingMode = EasingMode.EaseOut }

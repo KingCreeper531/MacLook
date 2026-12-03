@@ -70,6 +70,9 @@ namespace MacLook
         /// <summary>False when live glass can't work on this PC (then the surfaces use a desktop photo).</summary>
         public bool Working { get { return !Unsupported; } }
 
+        /// <summary>It has put a picture of its own on the surface (until then the surface needs a photo).</summary>
+        public bool HasFrame { get; private set; }
+
         public void Start()
         {
             if (!all.Contains(this)) all.Add(this);
@@ -233,6 +236,7 @@ namespace MacLook
                         var brush = new ImageBrush(img) { Stretch = Stretch.Fill };
                         brush.Freeze();
                         target.Background = brush;
+                        HasFrame = true;
                     }));
                 });
             }

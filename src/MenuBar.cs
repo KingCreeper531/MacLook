@@ -479,10 +479,11 @@ namespace MacLook
             if (hwnd == IntPtr.Zero || !IsVisible) return;
             if (live != null && live.Working && Settings.LiveGlass)
             {
-                // Live glass follows whatever is behind the bar: just ask it for a fresh render.
+                // Live glass follows whatever is behind the bar: ask it for a fresh render. Until its first picture
+                // (it waits for the bar to finish sliding in), the desktop photo below fills in.
                 Native.SetBlur(hwnd, 0, 0);
                 live.Invalidate();
-                return;
+                if (live.HasFrame) return;
             }
             if (Program.Desktop != null)
             {
