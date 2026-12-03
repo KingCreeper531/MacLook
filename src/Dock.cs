@@ -488,7 +488,7 @@ namespace MacLook
             trashFull = full;
             DockItem t;
             if (byKey.TryGetValue("trash", out t) && t.Img != null)
-                { var raw = IconLoader.Get(TrashGuid, 256, true); t.Img.Source = raw == null ? Placeholder("Recycle Bin") : (Settings.IconStyle == "glass" ? IconStyler.Plate(raw) : raw); }
+                { var raw = IconLoader.Get(TrashGuid, 256, true); t.Img.Source = raw == null ? Placeholder("Recycle Bin") : IconStyler.Styled(raw); }
         }
 
         // ------------------------------------------------------------------ views

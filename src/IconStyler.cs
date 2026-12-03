@@ -133,7 +133,9 @@ namespace MacLook
                 // Mac Look's own built-in icons are already drawn in style: never put them on a plate.
                 bool builtin = key.StartsWith("maclook:", StringComparison.OrdinalIgnoreCase);
                 var raw = builtin ? BuiltinIcons.Get(key) : IconLoader.Get(key, rawSize);
-                result = raw == null ? null : (Settings.IconStyle == "glass" && !builtin ? Plate(raw) : raw);
+                // Mac Look's own icons are drawn in the glass style already, but go Clear / Tinted like everything else.
+                bool mono = Settings.IconStyle == "clear" || Settings.IconStyle == "tinted";
+                result = raw == null ? null : (builtin && !mono ? raw : Styled(raw));
             }
             if (result != null) cache[ck] = result;   // a failure is often temporary (Windows still extracting it): try again next time
             return result;
@@ -200,6 +202,108 @@ namespace MacLook
 
         // ------------------------------------------------------------------ plate rendering
         private const int S = 256;
+
+        /// <summary>An app's own icon in the chosen style: original, glass plate, clear or tinted (macOS Tahoe's looks).</summary>
+        public static BitmapSource Styled(BitmapSource raw)
+        {
+            if (raw == null) return null;
+            switch (Settings.IconStyle)
+            {
+                case "glass": return Plate(raw);
+                case "clear": return Mono(raw, Theme.Dark ? Color.FromRgb(0xF2, 0xF2, 0xF7) : Colors.White);
+                case "tinted": return Mono(raw, (Color)ColorConverter.ConvertFromString(Theme.AccentHex));
+                default: return raw;
+            }
+        }
+
+        /// <summary>
+        /// macOS Tahoe's Clear / Tinted icons: the artwork becomes one colour of frosted "ink" with its shading kept,
+        /// on a see-through glass plate, so the Dock's glass shows through. Icons that are already a full tile
+        /// (a gear on a grey square) keep only what stands out from the tile.
+        /// </summary>
+        public static BitmapSource Mono(BitmapSource raw, Color ink)
+        {
+            try
+            {
+                var src = raw.Format == PixelFormats.Pbgra32 ? raw : new FormatConvertedBitmap(raw, PixelFormats.Pbgra32, null, 0);
+                int w = src.PixelWidth, h = src.PixelHeight;
+                var px = new int[w * h];
+                src.CopyPixels(px, w * 4, 0);
+
+                int minX = w, minY = h, maxX = -1, maxY = -1, opaque = 0;
+                for (int y = 0; y < h; y++)
+                    for (int x = 0; x < w; x++)
+                    {
+                        int a = (px[y * w + x] >> 24) & 0xFF;
+                        if (a < 24) continue;
+                        if (x < minX) minX = x; if (x > maxX) maxX = x; if (y < minY) minY = y; if (y > maxY) maxY = y;
+                        if (a > 200) opaque++;
+                    }
+                if (maxX < 0) return raw;
+                int bw = maxX - minX + 1, bh = maxY - minY + 1;
+                bool fullBleed = bw >= w * 0.86 && bh >= h * 0.86 && opaque / (double)(bw * bh) > 0.82;
+
+                // The tile's own colour, from its edge, so a full-tile icon keeps just its symbol.
+                double edgeLum = 0; int en = 0;
+                if (fullBleed)
+                    for (int i = 0; i < bw; i += 2)
+                        foreach (int y in new[] { minY + bh / 16, maxY - bh / 16 })
+                        { edgeLum += Lum(px[y * w + minX + i]); en++; }
+                if (en > 0) edgeLum /= en;
+
+                var art = new int[bw * bh];
+                for (int y = 0; y < bh; y++)
+                    for (int x = 0; x < bw; x++)
+                    {
+                        int c = px[(minY + y) * w + minX + x];
+                        int a = (c >> 24) & 0xFF;
+                        if (a == 0) continue;
+                        double lum = Lum(c);
+                        double alpha = a / 255.0;
+                        if (fullBleed) alpha *= Math.Min(1, Math.Abs(lum - edgeLum) / 70.0);
+                        double shade = 0.62 + 0.38 * Math.Min(1, lum / 200.0);   // keep some of the artwork's depth
+                        int A = (int)(alpha * 255);
+                        if (A <= 0) continue;
+                        int r = (int)(ink.R * shade * alpha), g = (int)(ink.G * shade * alpha), b = (int)(ink.B * shade * alpha);
+                        art[y * bw + x] = (A << 24) | (r << 16) | (g << 8) | b;
+                    }
+                var artBmp = BitmapSource.Create(bw, bh, 96, 96, PixelFormats.Pbgra32, null, art, bw * 4);
+                artBmp.Freeze();
+
+                double plate = S * 0.805, ox = (S - plate) / 2, oy = (S - plate) / 2 - S * 0.012;
+                var squircle = Squircle(ox, oy, plate);
+                var dv = new DrawingVisual();
+                using (var dc = dv.RenderOpen())
+                {
+                    // See-through glass plate: a faint frosted fill, brighter at the top, with a light rim.
+                    var fill = new LinearGradientBrush(Color.FromArgb(Theme.Dark ? (byte)70 : (byte)95, 255, 255, 255), Color.FromArgb(Theme.Dark ? (byte)30 : (byte)45, 255, 255, 255), 90);
+                    dc.DrawGeometry(fill, null, squircle);
+                    dc.PushClip(squircle);
+                    double fit = (fullBleed ? plate * 0.86 : plate * 0.62) / Math.Max(bw, bh);
+                    double iw = bw * fit, ih = bh * fit;
+                    dc.DrawImage(artBmp, new Rect(S / 2.0 - iw / 2, oy + plate / 2 - ih / 2, iw, ih));
+                    dc.Pop();
+                    var rim = new LinearGradientBrush { StartPoint = new Point(0.2, 0), EndPoint = new Point(0.8, 1) };
+                    rim.GradientStops.Add(new GradientStop(Color.FromArgb(200, 255, 255, 255), 0));
+                    rim.GradientStops.Add(new GradientStop(Color.FromArgb(50, 255, 255, 255), 0.5));
+                    rim.GradientStops.Add(new GradientStop(Color.FromArgb(120, 255, 255, 255), 1));
+                    dc.DrawGeometry(null, new Pen(rim, 2.0), Squircle(ox + 1, oy + 1, plate - 2));
+                }
+                var rtb = new RenderTargetBitmap(S, S, 96, 96, PixelFormats.Pbgra32);
+                rtb.Render(dv);
+                rtb.Freeze();
+                return rtb;
+            }
+            catch (Exception ex) { Program.Log(ex); return raw; }
+        }
+
+        private static double Lum(int c)
+        {
+            int a = (c >> 24) & 0xFF;
+            if (a == 0) return 0;
+            double r = ((c >> 16) & 0xFF) * 255.0 / a, g = ((c >> 8) & 0xFF) * 255.0 / a, b = (c & 0xFF) * 255.0 / a;
+            return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        }
 
         public static BitmapSource Plate(BitmapSource raw)
         {

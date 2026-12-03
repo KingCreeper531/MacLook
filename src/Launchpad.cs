@@ -5,6 +5,7 @@ using System.Linq;
 using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -333,22 +334,74 @@ namespace MacLook
         }
     }
 
-    /// <summary>Full-screen app grid over a frosted copy of the desktop (the Mac stand-in for Start).</summary>
+    /// <summary>
+    /// Full-screen app grid over a frosted copy of the desktop (the Mac stand-in for Start).
+    /// Like macOS Launchpad it shows pages of a fixed grid (7 × 5 on a typical screen) that slide sideways,
+    /// with page dots at the bottom and a search field at the top.
+    /// </summary>
     internal class LaunchpadWindow : Window
     {
         private readonly Grid root;
         private readonly Grid content;
+        private readonly Border pill;
         private readonly TextBox search;
         private readonly TextBlock placeholder;
-        private readonly WrapPanel pinnedGrid, grid;
-        private readonly TextBlock pinnedHeader, allHeader;
+        private readonly Grid viewport;     // the page area between the search field and the dots
+        private readonly Canvas strip;      // every page side by side; only its transform moves when paging
+        private readonly TranslateTransform slide = new TranslateTransform();
+        private readonly StackPanel dots;
         private readonly Dictionary<string, FrameworkElement> tiles = new Dictionary<string, FrameworkElement>();
         private List<AppEntry> visible = new List<AppEntry>();
+        private int pinnedCount;            // how many of `visible` are pinned (they come first)
         private DateTime lastHidden;
         private bool closing;
         private int openCount;
         private const int LoadPollMs = 400;
         private readonly Image backdrop;
+
+        // Pages. Each page is an empty panel until it comes into view; then its tiles are put in.
+        private class Page
+        {
+            public Grid Panel;
+            public UniformGrid Cells;
+            public int Start, Count;
+            public bool Built;
+        }
+        private readonly List<Page> pages = new List<Page>();
+        private int page;                   // the page shown (or being slid to)
+        private int pageBeforeSearch;
+        private bool searching, quietSearch, keepPage;
+
+        // Grid geometry, worked out from the screen size and the chosen icon size.
+        private int cols = 7, rows = 5;
+        private double pageW = 1, pageH = 1, cellW = 1, cellH = 1;
+        private const double TopH = 106;    // search field and the space under it
+        private const double BottomH = 72;  // the band holding the page dots
+        private int PerPage { get { return cols * rows; } }
+
+        // Page slide: a spring stepped on real time, so it can be redirected mid-way (drag, keys, wheel).
+        private bool sliding;
+        private double springTo, springE0, springV0;
+        private readonly System.Diagnostics.Stopwatch springClock = new System.Diagnostics.Stopwatch();
+        private const double Zeta = 0.8, Omega = 19;   // settles in about 350 ms with a slight overshoot
+
+        // Wheel: one page per burst of notches (or per trackpad swipe).
+        private DateTime lastWheel;
+        private bool wheelSpent;
+        private int wheelAcc;
+        private const int WM_MOUSEHWHEEL = 0x020E;
+
+        // Dragging the empty background sideways.
+        private bool bgPress, bgDragging;
+        private Point bgStart;
+        private double bgBase, bgLastX, bgVel;
+        private DateTime bgLastT;
+
+        // While dragging an app: hold it near a screen edge to flip pages.
+        private DispatcherTimer edgeTimer;
+        private int edgeDir;
+        private DateTime edgeSince;
+        private const double EdgeZone = 70;
 
         // drag to rearrange
         private AppEntry pressed;
@@ -368,20 +421,22 @@ namespace MacLook
             FontFamily = new FontFamily(Theme.UiFont);
             Foreground = Brushes.White;
 
-            root = new Grid { Background = Brushes.Transparent };
+            // The whole window takes drops, so dragging an app anywhere (search band, dots band) tracks the screen edges.
+            root = new Grid { Background = Brushes.Transparent, AllowDrop = true };
             backdrop = new Image { Stretch = Stretch.Fill, IsHitTestVisible = false };
             root.Children.Add(backdrop);
             content = new Grid();
-            content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            content.RowDefinitions.Add(new RowDefinition { Height = new GridLength(TopH) });
             content.RowDefinitions.Add(new RowDefinition());
+            content.RowDefinitions.Add(new RowDefinition { Height = new GridLength(BottomH) });
 
-            // Search field: a frosted pill.
-            var pill = new Border
+            // Search field: a frosted pill, centred at the top.
+            pill = new Border
             {
-                Width = 260, Height = 34, CornerRadius = new CornerRadius(17), Margin = new Thickness(0, 46, 0, 26),
+                Width = 260, Height = 34, CornerRadius = new CornerRadius(17), Margin = new Thickness(0, 46, 0, 0),
                 Background = new SolidColorBrush(Color.FromArgb(46, 255, 255, 255)),
                 BorderBrush = new SolidColorBrush(Color.FromArgb(70, 255, 255, 255)), BorderThickness = new Thickness(1),
-                HorizontalAlignment = HorizontalAlignment.Center
+                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top
             };
             var pg = new Grid();
             var glass = new TextBlock
@@ -393,62 +448,117 @@ namespace MacLook
             {
                 Background = Brushes.Transparent, BorderThickness = new Thickness(0), Foreground = Brushes.White,
                 CaretBrush = Brushes.White, FontSize = 14, VerticalContentAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(32, 0, 12, 0), FocusVisualStyle = null
+                Margin = new Thickness(32, 0, 12, 0), FocusVisualStyle = null,
+                AllowDrop = false   // an app dragged over it must not type its id into the field
             };
             placeholder = new TextBlock { Text = "Search", FontSize = 14, Opacity = 0.6, IsHitTestVisible = false, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(34, 0, 0, 0) };
-            search.TextChanged += (s, e) => { placeholder.Visibility = search.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed; Filter(); };
+            search.TextChanged += (s, e) =>
+            {
+                placeholder.Visibility = search.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+                if (!quietSearch) SearchChanged();
+            };
             pg.Children.Add(glass);
             pg.Children.Add(search);
             pg.Children.Add(placeholder);
             pill.Child = pg;
             content.Children.Add(pill);
 
-            pinnedHeader = SectionHeader("Pinned");
-            allHeader = SectionHeader("All Apps");
-            pinnedGrid = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Center, MaxWidth = 1500, AllowDrop = true, Background = Brushes.Transparent, MinHeight = 20 };
-            grid = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Center, MaxWidth = 1500, AllowDrop = true, Background = Brushes.Transparent };
-            pinnedGrid.Drop += (s, e) => { DropOn(e, null, true); };
-            grid.Drop += (s, e) => { DropOn(e, null, false); };
-            var stack = new StackPanel();
-            stack.Children.Add(pinnedHeader);
-            stack.Children.Add(pinnedGrid);
-            stack.Children.Add(allHeader);
-            stack.Children.Add(grid);
-            var sv = new ScrollViewer
-            {
-                VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-                Content = stack, Margin = new Thickness(60, 0, 60, 40), Focusable = false
-            };
-            Grid.SetRow(sv, 1);
-            content.Children.Add(sv);
+            // Pages sit side by side on a canvas (which never clips them) and slide together.
+            viewport = new Grid { Background = Brushes.Transparent, AllowDrop = true };
+            strip = new Canvas { RenderTransform = slide };
+            viewport.Children.Add(strip);
+            Grid.SetRow(viewport, 1);
+            content.Children.Add(viewport);
+
+            dots = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+            Grid.SetRow(dots, 2);
+            content.Children.Add(dots);
+
             root.Children.Add(content);
             Content = root;
 
+            // Tiles and dots handle their own clicks, so anything that reaches here (outside the search field)
+            // is the empty background: click it to close, drag it sideways to change page.
+            root.MouseLeftButtonDown += (s, e) =>
+            {
+                if (Within(e.OriginalSource as DependencyObject, pill)) return;
+                bgPress = true;
+                bgDragging = false;
+                bgStart = e.GetPosition(root);
+                bgLastX = bgStart.X;
+                bgLastT = DateTime.UtcNow;
+                bgVel = 0;
+                root.CaptureMouse();
+            };
+            root.MouseMove += (s, e) => { if (bgPress) BackgroundDrag(e.GetPosition(root).X); };
             root.MouseLeftButtonUp += (s, e) =>
             {
-                if (e.OriginalSource == root || e.OriginalSource == grid || e.OriginalSource == pinnedGrid || e.OriginalSource is ScrollViewer || e.OriginalSource == content || e.OriginalSource == stack) Dismiss();
+                if (!bgPress) return;
+                bgPress = false;
+                root.ReleaseMouseCapture();
+                // A drag that moved the pages is not a click: never close at the end of one.
+                if (bgDragging) { bgDragging = false; EndBackgroundDrag(); e.Handled = true; return; }
+                Dismiss();
+            };
+            root.LostMouseCapture += (s, e) =>
+            {
+                // Something else took the mouse mid-drag (a menu, another window): settle on the nearest page.
+                if (!bgPress) return;
+                bgPress = false;
+                if (bgDragging) { bgDragging = false; EndBackgroundDrag(); }
             };
             root.MouseRightButtonUp += (s, e) =>
             {
-                if (e.OriginalSource == root || e.OriginalSource == grid || e.OriginalSource == stack || e.OriginalSource is ScrollViewer) BackgroundMenu();
+                if (!Within(e.OriginalSource as DependencyObject, pill)) BackgroundMenu();
             };
+
+            PreviewMouseWheel += (s, e) => { e.Handled = true; Wheel(-e.Delta); };   // down (or Shift+down) = next page
+            PreviewDragOver += (s, e) => DragEdge(e.GetPosition(root).X);
             PreviewKeyDown += (s, e) =>
             {
-                if (e.Key == Key.Escape) { Dismiss(); e.Handled = true; }
+                bool typing = search.Text.Length > 0;   // then Left/Right move the caret
+                if (e.Key == Key.Escape)
+                {
+                    if (typing) search.Text = ""; else Dismiss();   // Esc clears the search first, then closes
+                    e.Handled = true;
+                }
                 else if (e.Key == Key.Enter && visible.Count > 0) { var a = visible[0]; Dismiss(); AppCatalog.Launch(a); e.Handled = true; }
+                else if (e.Key == Key.PageDown || (e.Key == Key.Right && !typing)) { SlideTo(page + 1, 0); e.Handled = true; }
+                else if (e.Key == Key.PageUp || (e.Key == Key.Left && !typing)) { SlideTo(page - 1, 0); e.Handled = true; }
             };
             Deactivated += (s, e) => { if (!busy) Dismiss(); };
         }
 
         private bool busy;   // true while a dialog of ours is open on top of Launchpad
 
-        private static TextBlock SectionHeader(string text)
+        /// <summary>Horizontal wheel / trackpad sideways scroll only reaches us as a raw window message.</summary>
+        protected override void OnSourceInitialized(EventArgs e)
         {
-            return new TextBlock
+            base.OnSourceInitialized(e);
+            var src = HwndSource.FromHwnd(new WindowInteropHelper(this).Handle);
+            if (src != null) src.AddHook(WndProc);
+        }
+
+        private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+        {
+            if (msg == WM_MOUSEHWHEEL)
             {
-                Text = text.ToUpperInvariant(), FontSize = 11.5, FontWeight = FontWeights.SemiBold, Opacity = 0.6,
-                HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 4, 0, 10)
-            };
+                // High word of wParam, signed; ToInt32() would overflow on x64 for a negative delta.
+                int delta = (short)((wParam.ToInt64() >> 16) & 0xFFFF);
+                Wheel(delta);   // right (fingers swiping left) = next page
+                handled = true;
+            }
+            return IntPtr.Zero;
+        }
+
+        private static bool Within(DependencyObject d, DependencyObject ancestor)
+        {
+            while (d != null)
+            {
+                if (d == ancestor) return true;
+                d = (d is Visual || d is System.Windows.Media.Media3D.Visual3D) ? VisualTreeHelper.GetParent(d) : LogicalTreeHelper.GetParent(d);
+            }
+            return false;
         }
 
         public void Toggle()
@@ -456,6 +566,30 @@ namespace MacLook
             if (IsVisible) { Dismiss(); return; }
             if ((DateTime.Now - lastHidden).TotalMilliseconds < 300) return;
             Open();
+        }
+
+        /// <summary>Number of pages Launchpad shows (or would show if opened now).</summary>
+        public int PageCount
+        {
+            get
+            {
+                if (IsVisible) return pages.Count;
+                ComputeGrid();
+                int pc;
+                return PagesFor(Items("", out pc).Count);   // opening clears the search
+            }
+        }
+
+        /// <summary>Show page `p` (0-based). Slides there if Launchpad is open; otherwise it opens on that page.</summary>
+        public void GoToPage(int p)
+        {
+            if (!IsVisible)
+            {
+                page = Math.Max(0, Math.Min(p, PageCount - 1));
+                keepPage = true;
+                return;
+            }
+            SlideTo(p, 0);
         }
 
         private void Open()
@@ -490,7 +624,14 @@ namespace MacLook
             Left = 0; Top = 0;
             Width = SystemParameters.PrimaryScreenWidth;
             Height = SystemParameters.PrimaryScreenHeight;
+            quietSearch = true;
             search.Text = "";
+            quietSearch = false;
+            searching = false;
+            // Opens on the first page (unless GoToPage picked one while it was hidden).
+            if (!keepPage) page = 0;
+            keepPage = false;
+            bgPress = bgDragging = false;
             Filter();
             closing = false;
             Show();
@@ -528,6 +669,7 @@ namespace MacLook
             if (!IsVisible || closing) return;
             lastHidden = DateTime.Now;
             closing = true;
+            StopEdge();
             var dur = TimeSpan.FromMilliseconds(160);
             var ease = new CubicEase { EasingMode = EasingMode.EaseIn };
             var st = new ScaleTransform(1, 1);
@@ -542,6 +684,7 @@ namespace MacLook
             {
                 if (!closing) return;
                 closing = false;
+                SnapSlide();   // no page slide left running while hidden
                 Hide();
                 Background = Brushes.Black;
                 backdrop.Source = null;
@@ -551,42 +694,336 @@ namespace MacLook
 
         public void Refresh() { if (IsVisible) Filter(); }
 
-        private void Filter()
+        // ---- grid and pages ----
+
+        /// <summary>
+        /// Columns, rows and cell size for this screen. macOS keeps a 7 × 5 grid centred with wide margins
+        /// (an ultrawide gets the same 7 columns, not a stretched grid); fewer only when the icons don't fit.
+        /// </summary>
+        private void ComputeGrid()
         {
-            string q = search.Text.Trim();
-            pinnedGrid.Children.Clear();
-            grid.Children.Clear();
+            double size = IconSize;
+            // Window size isn't laid out yet on the first opening, so use the screen it is about to cover.
+            pageW = SystemParameters.PrimaryScreenWidth;
+            pageH = Math.Max(100, SystemParameters.PrimaryScreenHeight - TopH - BottomH);
+            double minW = size + 70, maxW = size * 1.3 + 100;     // tile is size + 66 wide (label room)
+            double minH = size + 58, maxH = size + 104;           // tile is about size + 34 tall
+            double availW = pageW * 0.86;
+            cols = Math.Max(3, Math.Min(7, (int)Math.Floor(availW / minW)));
+            rows = Math.Max(1, Math.Min(5, (int)Math.Floor(pageH / minH)));
+            cellW = Math.Max(minW, Math.Min(maxW, availW / cols));
+            cellH = Math.Max(minH, Math.Min(maxH, pageH / rows));
+            if (rows * cellH > pageH) cellH = pageH / rows;   // tiny screens: never cut the last row off
+        }
+
+        private int PagesFor(int count) { return Math.Max(1, (count + PerPage - 1) / PerPage); }
+
+        /// <summary>Apps to show: search results, or pinned apps first and then the rest in the chosen order.</summary>
+        private static List<AppEntry> Items(string q, out int pinnedCount)
+        {
             if (q.Length > 0)
             {
-                visible = AppCatalog.All
+                pinnedCount = 0;
+                var found = AppCatalog.All
                     .Where(a => !LaunchpadPrefs.Hidden.Contains(a.Id) && (Settings.LaunchpadShowAll || AppCatalog.IsRealApp(a)))
                     .Select(a => new { a, s = AppCatalog.Score(AppCatalog.DisplayName(a), q) })
                     .Where(x => x.s > 0)
                     .OrderByDescending(x => x.s).ThenBy(x => AppCatalog.DisplayName(x.a), StringComparer.OrdinalIgnoreCase)
                     .Select(x => x.a).ToList();
-                visible = Unique(visible, new HashSet<string>());
-                pinnedHeader.Visibility = Visibility.Collapsed;
-                pinnedGrid.Visibility = Visibility.Collapsed;
-                allHeader.Visibility = Visibility.Collapsed;
-                foreach (var a in visible) grid.Children.Add(Tile(a, false));
+                return Unique(found, new HashSet<string>());
             }
-            else
+            List<AppEntry> pinned, rest;
+            AppCatalog.Arrange(out pinned, out rest);
+            var seen = new HashSet<string>();
+            pinned = Unique(pinned, seen);
+            rest = Unique(rest, seen);
+            pinnedCount = pinned.Count;
+            return pinned.Concat(rest).ToList();
+        }
+
+        /// <summary>Typing filters to a results grid on page 1; clearing the field goes back to the page you were on.</summary>
+        private void SearchChanged()
+        {
+            bool has = search.Text.Trim().Length > 0;
+            if (has && !searching) pageBeforeSearch = page;
+            if (has) page = 0;
+            else if (searching) page = pageBeforeSearch;
+            searching = has;
+            Filter();
+        }
+
+        private void Filter()
+        {
+            ComputeGrid();
+            // Tiles are cached and an element can have only one parent: empty the old pages before dropping them.
+            foreach (var p in pages) p.Cells.Children.Clear();
+            pages.Clear();
+            strip.Children.Clear();
+            visible = Items(search.Text.Trim(), out pinnedCount);
+            int n = PagesFor(visible.Count);
+            for (int i = 0; i < n; i++)
             {
-                List<AppEntry> pinned, rest;
-                AppCatalog.Arrange(out pinned, out rest);
-                var seen = new HashSet<string>();
-                pinned = Unique(pinned, seen);
-                rest = Unique(rest, seen);
-                visible = pinned.Concat(rest).ToList();
-                bool hasPins = pinned.Count > 0;
-                pinnedHeader.Visibility = hasPins ? Visibility.Visible : Visibility.Collapsed;
-                pinnedGrid.Visibility = hasPins ? Visibility.Visible : Visibility.Collapsed;
-                allHeader.Visibility = hasPins ? Visibility.Visible : Visibility.Collapsed;
-                foreach (var a in pinned) pinnedGrid.Children.Add(Tile(a, true));
-                foreach (var a in rest) grid.Children.Add(Tile(a, false));
+                var p = NewPage(i);
+                p.Start = i * PerPage;
+                p.Count = Math.Max(0, Math.Min(PerPage, visible.Count - p.Start));
+                pages.Add(p);
+                strip.Children.Add(p.Panel);
             }
             if (!AppCatalog.Loaded && visible.Count == 0)
-                grid.Children.Add(new TextBlock { Text = "Loading apps…", FontSize = 16, Opacity = 0.7, Margin = new Thickness(40) });
+                pages[0].Panel.Children.Add(new TextBlock
+                {
+                    Text = "Loading apps…", FontSize = 16, Opacity = 0.7, IsHitTestVisible = false,
+                    HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
+                });
+            page = Math.Max(0, Math.Min(page, n - 1));
+            SnapSlide();
+            // Only the page on screen and its neighbours get tiles now; the rest fill in as you reach them.
+            Build(page);
+            Build(page - 1);
+            Build(page + 1);
+            UpdateDots(false);
+        }
+
+        private Page NewPage(int index)
+        {
+            var cells = new UniformGrid
+            {
+                Columns = cols, Rows = rows, Width = cols * cellW, Height = rows * cellH,
+                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+                Background = Brushes.Transparent
+            };
+            var panel = new Grid { Width = pageW, Height = pageH, Background = Brushes.Transparent };
+            panel.Children.Add(cells);
+            Canvas.SetLeft(panel, index * pageW);
+            Canvas.SetTop(panel, 0);
+            panel.Drop += (s, e) =>
+            {
+                if (e.Handled) return;
+                e.Handled = true;
+                // A tile covers only part of its cell: a drop in the gap around an app counts as a drop on that app.
+                var pt = e.GetPosition(cells);
+                int c = (int)Math.Floor(pt.X / cellW), r = (int)Math.Floor(pt.Y / cellH);
+                int k = index * PerPage + r * cols + c;
+                if (c >= 0 && c < cols && r >= 0 && r < rows && k < visible.Count) { DropOn(e, visible[k], k < pinnedCount, index); return; }
+                DropOn(e, null, false, index);   // an empty spot: the end of this page
+            };
+            return new Page { Panel = panel, Cells = cells };
+        }
+
+        private void Build(int i)
+        {
+            if (i < 0 || i >= pages.Count) return;
+            var p = pages[i];
+            if (p.Built) return;
+            p.Built = true;
+            for (int k = p.Start; k < p.Start + p.Count; k++)
+            {
+                var t = Tile(visible[k], k < pinnedCount);
+                var parent = VisualTreeHelper.GetParent(t) as Panel;   // belt and braces: never two parents
+                if (parent != null) parent.Children.Remove(t);
+                p.Cells.Children.Add(t);
+            }
+        }
+
+        // ---- page dots ----
+
+        private void UpdateDots(bool animate)
+        {
+            int want = pages.Count > 1 ? pages.Count : 0;   // a single page shows no dots
+            if (dots.Children.Count != want)
+            {
+                dots.Children.Clear();
+                for (int i = 0; i < want; i++) dots.Children.Add(Dot(i));
+            }
+            for (int i = 0; i < dots.Children.Count; i++)
+            {
+                var d = ((Border)dots.Children[i]).Child;
+                double to = i == page ? 1 : 0.35;
+                if (animate) d.BeginAnimation(OpacityProperty, new DoubleAnimation(to, TimeSpan.FromMilliseconds(180)));
+                else { d.BeginAnimation(OpacityProperty, null); d.Opacity = to; }
+            }
+        }
+
+        private Border Dot(int i)
+        {
+            var dot = new Ellipse { Width = 7, Height = 7, Fill = Brushes.White, Opacity = 0.35 };
+            // A roomier hit area than the dot itself, as on the Mac.
+            var hit = new Border { Width = 18, Height = 24, Background = Brushes.Transparent, Child = dot };
+            hit.MouseLeftButtonDown += (s, e) => { e.Handled = true; };
+            hit.MouseLeftButtonUp += (s, e) => { e.Handled = true; SlideTo(i, 0); };
+            return hit;
+        }
+
+        // ---- sliding between pages ----
+
+        private void SlideTo(int target, double velocity)
+        {
+            if (pages.Count == 0) return;
+            target = Math.Max(0, Math.Min(target, pages.Count - 1));
+            double to = -target * pageW;
+            if (target == page && !sliding && Math.Abs(slide.X - to) < 0.5) return;   // already there (first/last page)
+            page = target;
+            Build(page);   // a dot click can jump several pages: the destination needs its tiles before it arrives
+            UpdateDots(true);
+            // Carry on from wherever the pages are now, at the speed they are moving.
+            double x = slide.X, v = velocity;
+            if (sliding)
+            {
+                double e;
+                Spring(springClock.Elapsed.TotalSeconds, out e, out v);
+                x = springTo + e;
+            }
+            springTo = to;
+            springE0 = x - to;
+            springV0 = Math.Max(-8000, Math.Min(8000, v));
+            springClock.Restart();
+            if (!sliding)
+            {
+                sliding = true;
+                Smooth.Begin();
+                CompositionTarget.Rendering += SlideFrame;
+            }
+        }
+
+        /// <summary>Damped spring, solved exactly: offset from the target and speed after t seconds.</summary>
+        private void Spring(double t, out double e, out double v)
+        {
+            double wd = Omega * Math.Sqrt(1 - Zeta * Zeta);
+            double a = springE0, b = (springV0 + Zeta * Omega * springE0) / wd;
+            double decay = Math.Exp(-Zeta * Omega * t);
+            double c = Math.Cos(wd * t), s = Math.Sin(wd * t);
+            e = decay * (a * c + b * s);
+            v = decay * (-Zeta * Omega * (a * c + b * s) + wd * (b * c - a * s));
+        }
+
+        private void SlideFrame(object sender, EventArgs args)
+        {
+            double t = springClock.Elapsed.TotalSeconds;
+            double e, v;
+            Spring(t, out e, out v);
+            if (t > 1.2 || (Math.Abs(e) < 0.5 && Math.Abs(v) < 30))
+            {
+                StopSlide();
+                slide.X = springTo;
+                // Settled: now fill in the new neighbours, so the next page is ready before it is needed.
+                Build(page - 1);
+                Build(page + 1);
+                return;
+            }
+            slide.X = springTo + e;
+            // A jump across several pages passes over ones not built yet: fill whatever is under the screen.
+            int left = (int)Math.Floor(-slide.X / pageW);
+            Build(left);
+            Build(left + 1);
+        }
+
+        private void StopSlide()
+        {
+            if (!sliding) return;
+            sliding = false;
+            CompositionTarget.Rendering -= SlideFrame;
+            Smooth.End();
+        }
+
+        /// <summary>Jump straight to the current page (no animation).</summary>
+        private void SnapSlide()
+        {
+            StopSlide();
+            slide.X = -page * pageW;
+        }
+
+        // ---- wheel ----
+
+        /// <summary>
+        /// One page per burst: a flick of the wheel (several notches) or a trackpad swipe turns one page,
+        /// and notches that arrive while the pages slide are ignored.
+        /// </summary>
+        private void Wheel(int forward)
+        {
+            var now = DateTime.UtcNow;
+            bool newBurst = (now - lastWheel).TotalMilliseconds > 200;
+            lastWheel = now;
+            if (newBurst) { wheelSpent = false; wheelAcc = 0; }
+            if (bgPress || closing) return;
+            if (sliding) { wheelSpent = true; return; }
+            if (wheelSpent) return;
+            wheelAcc += forward;
+            if (Math.Abs(wheelAcc) < 40) return;   // precise touchpads send many small steps
+            wheelSpent = true;
+            SlideTo(page + Math.Sign(wheelAcc), 0);
+        }
+
+        // ---- dragging the background ----
+
+        private void BackgroundDrag(double x)
+        {
+            if (Mouse.LeftButton != MouseButtonState.Pressed) return;
+            double dx = x - bgStart.X;
+            if (!bgDragging)
+            {
+                if (Math.Abs(dx) < 6) return;
+                bgDragging = true;
+                StopSlide();   // grab the pages where they are, even mid-slide
+                bgBase = slide.X - dx;
+            }
+            var now = DateTime.UtcNow;
+            double dt = (now - bgLastT).TotalSeconds;
+            if (dt > 0.001)
+            {
+                bgVel = bgVel * 0.5 + (x - bgLastX) / dt * 0.5;
+                bgLastX = x;
+                bgLastT = now;
+            }
+            // Follow the finger, rubber-banding past the first and last page.
+            double pos = bgBase + dx, min = -(pages.Count - 1) * pageW;
+            if (pos > 0) pos = Rubber(pos);
+            else if (pos < min) pos = min - Rubber(min - pos);
+            slide.X = pos;
+            int left = (int)Math.Floor(-pos / pageW);
+            Build(left);
+            Build(left + 1);
+        }
+
+        private double Rubber(double over)
+        {
+            double c = pageW * 0.3;
+            return (1 - 1 / (over * 0.55 / c + 1)) * c;
+        }
+
+        private void EndBackgroundDrag()
+        {
+            if ((DateTime.UtcNow - bgLastT).TotalMilliseconds > 80) bgVel = 0;   // held still before letting go
+            double moved = slide.X + page * pageW;   // > 0: pulled toward the previous page
+            int target = page;
+            if (moved < -pageW * 0.12 || bgVel < -600) target = page + 1;
+            else if (moved > pageW * 0.12 || bgVel > 600) target = page - 1;
+            // The same page springs back (from the rubber band too) without carrying the outward flick.
+            SlideTo(target, target == page ? 0 : bgVel);
+        }
+
+        // ---- dragging an app near the screen edge ----
+
+        private void DragEdge(double x)
+        {
+            int dir = x < EdgeZone ? -1 : x > pageW - EdgeZone ? 1 : 0;
+            if (dir != edgeDir) { edgeDir = dir; edgeSince = DateTime.UtcNow; }
+            if (dir == 0 || edgeTimer != null) return;
+            edgeTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
+            edgeTimer.Tick += (s, e) =>
+            {
+                if (edgeDir == 0 || (DateTime.UtcNow - edgeSince).TotalMilliseconds < 600) return;
+                edgeSince = DateTime.UtcNow;   // keep holding to keep flipping
+                SlideTo(page + edgeDir, 0);
+            };
+            edgeTimer.Start();
+        }
+
+        private void StopEdge()
+        {
+            edgeDir = 0;
+            if (edgeTimer == null) return;
+            edgeTimer.Stop();
+            edgeTimer = null;
         }
 
         /// <summary>
@@ -625,12 +1062,18 @@ namespace MacLook
             iconBox.Children.Add(img);
             iconBox.Children.Add(glare);
 
+            // One line under the icon, cut with an ellipsis, as on the Mac.
             var name = new TextBlock
             {
                 Text = AppCatalog.DisplayName(a), FontSize = 13, TextAlignment = TextAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis,
-                MaxWidth = size + 46, Margin = new Thickness(0, 8, 0, 0), HorizontalAlignment = HorizontalAlignment.Center
+                TextWrapping = TextWrapping.NoWrap, MaxWidth = size + 46, Margin = new Thickness(0, 8, 0, 0), HorizontalAlignment = HorizontalAlignment.Center
             };
-            var st = new StackPanel { Width = size + 66, Margin = new Thickness(8, 6, 8, 18), Background = Brushes.Transparent, AllowDrop = true, Tag = inPinned };
+            // Centred in its grid cell; the space around it is background (click it to close, drag it to page).
+            var st = new StackPanel
+            {
+                Width = size + 66, Background = Brushes.Transparent, AllowDrop = true, Tag = inPinned,
+                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
+            };
             st.Children.Add(iconBox);
             st.Children.Add(name);
             var scale = new ScaleTransform(1, 1);
@@ -660,7 +1103,7 @@ namespace MacLook
                 // Runs a nested loop until the drop; the grid may be rebuilt (Filter) before it returns.
                 try { DragDrop.DoDragDrop(st, a.Id, DragDropEffects.Move); }
                 catch (Exception ex) { Program.Log(ex); }
-                finally { iconBox.Opacity = 1; pressed = null; }
+                finally { iconBox.Opacity = 1; pressed = null; StopEdge(); }
             };
             st.MouseLeftButtonUp += (s, e) =>
             {
@@ -672,7 +1115,7 @@ namespace MacLook
                 AppCatalog.Launch(a);
             };
             st.MouseRightButtonUp += (s, e) => { e.Handled = true; TileMenu(a); };
-            st.Drop += (s, e) => { e.Handled = true; DropOn(e, a, (bool)st.Tag); };
+            st.Drop += (s, e) => { e.Handled = true; DropOn(e, a, (bool)st.Tag, -1); };
 
             // Icons load a few at a time so the grid appears instantly.
             // Windows sometimes isn't ready to hand over an icon yet: try again a little later, and if it
@@ -691,9 +1134,13 @@ namespace MacLook
             return st;
         }
 
-        /// <summary>Drop an app onto another app (or an empty area) to move it there.</summary>
-        private void DropOn(DragEventArgs e, AppEntry target, bool intoPinned)
+        /// <summary>
+        /// Drop an app onto another app to move it there (onto a pinned app pins it), or onto an empty spot
+        /// of a page to move it to the end of that page.
+        /// </summary>
+        private void DropOn(DragEventArgs e, AppEntry target, bool intoPinned, int dropPage)
         {
+            StopEdge();
             // Only our own tiles: text or files dragged in from other apps must not end up in the saved layout.
             string id;
             try { id = e.Data.GetData(typeof(string)) as string; }
@@ -711,16 +1158,25 @@ namespace MacLook
             }
             else
             {
-                // Dragging inside "All Apps" switches to your own order.
+                // Dragging among the unpinned apps switches to your own order.
                 var order = rest.Select(a => a.Id).Where(x => x != id).ToList();
-                int at = target == null ? order.Count : Math.Max(0, order.IndexOf(target.Id));
-                order.Insert(Math.Min(at, order.Count), id);
+                int at;
+                if (target != null) at = Math.Max(0, order.IndexOf(target.Id));
+                else if (dropPage >= 0)
+                {
+                    // Count the unpinned apps up to the end of that page: the app goes right after them.
+                    var restIds = new HashSet<string>(order);
+                    int end = Math.Min(visible.Count, (dropPage + 1) * PerPage);
+                    at = visible.Take(end).Count(a => restIds.Contains(a.Id));
+                }
+                else at = order.Count;
+                order.Insert(Math.Max(0, Math.Min(at, order.Count)), id);
                 LaunchpadPrefs.Order.Clear();
                 LaunchpadPrefs.Order.AddRange(order);
                 if (Settings.LaunchpadSort != "custom") { Settings.LaunchpadSort = "custom"; Settings.Save(); }
             }
             LaunchpadPrefs.Save();
-            Filter();
+            Filter();   // stays on the page you dropped on
         }
 
         private static MenuItem Item(string header, Action a)

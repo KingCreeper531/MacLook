@@ -91,6 +91,14 @@ namespace MacLook
             Step(10, () => { Settings.MenuBarStyle = keepStyle; Program.MenuBar.ApplyGlass(); Settings.DockAutoHide = true; Program.Dock.HideDock(); Program.Dock.ShowDock(); });
             Step(1500, () => Shot(Program.Dock, "dock-autohide"));
             Step(10, () => { Settings.DockAutoHide = false; Program.Dock.ShowDock(); });
+            // Every icon style on the Dock (Tahoe's Clear and Tinted too).
+            foreach (var style in new[] { "clear", "tinted", "original" })
+            {
+                string st = style;
+                Step(10, () => { if (keepIcons == null) keepIcons = Settings.IconStyle; Settings.IconStyle = st; IconStyler.ClearCache(); Program.Dock.Rebuild(); Program.Dock.ShowDock(); });
+                Step(1500, () => Shot(Program.Dock, "dock-icons-" + st));
+            }
+            Step(10, () => { Settings.IconStyle = keepIcons; IconStyler.ClearCache(); Program.Dock.Rebuild(); Program.Dock.ShowDock(); });
 
             // Panels.
             Panel(Program.ControlCenter, "control-center");
@@ -133,6 +141,8 @@ namespace MacLook
             // Launchpad and Mission Control.
             Step(600, () => Program.Launchpad.Toggle());
             Step(4000, () => Shot(Program.Launchpad, "launchpad"));   // icons arrive a few at a time
+            Step(10, () => { report.Add("  launchpad pages: " + Program.Launchpad.PageCount); Program.Launchpad.GoToPage(1); });
+            Step(2500, () => Shot(Program.Launchpad, "launchpad-page2"));
             Step(200, () => Program.Launchpad.Toggle());
             Step(700, () => Program.MissionControl.Toggle());
             Step(900, () => Shot(Program.MissionControl, "mission-control"));
@@ -582,10 +592,12 @@ namespace MacLook
         private static bool keepAutoHide = true;
         private static string keepStyle = "transparent";
         private static string keepSwitcher = "windows";
+        private static string keepIcons;
 
         private static void Finish()
         {
             Settings.DockAutoHide = keepAutoHide;
+            if (keepIcons != null) Settings.IconStyle = keepIcons;
             ScreenSaver.TestHold = false;
             Program.LogHook = null;
             var lines = new List<string>(report);

@@ -769,8 +769,8 @@ namespace MacLook
         private void IconsPage()
         {
             page.Children.Add(Group(
-                Row("App icon style", "Glass puts every icon on a glossy rounded plate, like macOS. Original shows Windows icons as they are.",
-                    Segmented(new[] { "Original", "Glass" }, new[] { "original", "glass" }, Settings.IconStyle, v => Settings.IconStyle = v)),
+                Row("App icon style", "Glass puts every icon on a glossy rounded plate, like macOS. Clear and Tinted are macOS Tahoe's see-through looks (Tinted uses your accent colour). Original shows Windows icons as they are.",
+                    Segmented(new[] { "Original", "Glass", "Clear", "Tinted" }, new[] { "original", "glass", "clear", "tinted" }, Settings.IconStyle, v => Settings.IconStyle = v)),
                 Row("Custom icons", "Download a PNG (for example from macosicons.com), then right-click an app in the Dock or Launchpad and choose Change Icon…",
                     Buttons(
                         Button("Open macosicons.com", () => Launcher.Open("https://macosicons.com/")),

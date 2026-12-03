@@ -4,21 +4,21 @@ A macOS-style desktop for Windows 11, rendered in liquid glass. One small `.exe`
 
 ## Features
 
-- **Menu bar** with the active app's name, File / Edit / View / Window / Help menus that drive the app you're in, Wi-Fi and Sound drop-downs, Spotlight, Control Center and a clock.
+- **Menu bar** with the active app's name, File / Edit / View / Window / Help menus that drive the app you're in, Wi-Fi and Sound drop-downs, Spotlight, Control Center and a clock. Transparent like macOS Tahoe (its text turns dark over light wallpapers), or a Liquid Glass bar.
 - **Dock** with spring-physics magnification, bounce on launch, open-app dots, Downloads and Recycle Bin. It auto-hides over your windows, pops up when your mouse touches the bottom edge, and stays up when nothing covers it.
 - **Liquid glass** everywhere: the dock, menu bar, menus and panels frost and bend what's behind them, with curved, refracting edges and light catching the rim. The Dock, menu bar and System Settings follow what's really behind them (live wallpapers too), and a **Liquid Glass** slider in Control Center goes from crystal clear to frosted.
-- **Launchpad**: tap the Windows key for a full-screen grid of every installed app, with search.
-- **Mission Control** (Ctrl+Alt+Up): every open window as a live thumbnail that flies out from where it really is.
+- **Launchpad**: tap the Windows key for pages of apps (7 × 5, page dots, swipe / scroll / arrow keys to flip), with search. Shortcuts to apps you've uninstalled are left out.
+- **Mission Control** (Ctrl+Alt+Up): every open window as a live thumbnail that flies out from where it really is, with a Spaces strip of your Windows virtual desktops along the top.
 - **Spotlight** (Alt+Space): Apps, Files, Actions and Clipboard tabs, a calculator and web search. Clipboard history stays in memory only and skips passwords that apps mark as private.
-- **Control Center** and **Notification Center** with volume, dark mode, media controls, a calendar and more.
-- **Premium icons**: every app icon on a glossy rounded plate, or set your own PNG per app (right-click → Change Icon…).
+- **Control Center** and **Notification Center** with display brightness (laptop screens and DDC/CI monitors), volume, dark mode, Stage Manager, media controls, a calendar and more.
+- **Premium icons**: every app icon on a glossy rounded plate, macOS Tahoe's Clear or Tinted looks, or your own PNG per app (right-click → Change Icon…).
 - **Glass window frames**: frosted title bars and rounded corners on every app window, including File Explorer.
 - **Window animations**: every window zooms open once it has finished drawing, shrinks away when it closes, and genies into the dock when you minimize it.
 - **Stage Manager**: the window you're using stays in the middle, the others wait in a 3D strip on the left.
 - **Window tiling**: drag a window to the left, right or top edge for a glass preview, let go to fill that part of the screen. Windows' own drag-to-edge snapping is paused while it's on.
 - **Live Activities** in the menu bar for music and timers (right-click the clock), and a **Music mini player** with album-art colours.
 - **Screen Saver**: an Aerial flight over mountains with Morning / Day / Evening / Night lighting, or Retro vector lines. It's a screen saver, not a lock.
-- **Window switcher (Alt+Tab)**: every open window as a live card on a glass panel, with a gliding highlight; let go to zoom into the window you picked.
+- **Window switcher (Alt+Tab)**: every open window as a live card on a glass panel, with a gliding highlight; let go to zoom into the window you picked. Or a row of app icons, like Command-Tab on a Mac.
 - **Traffic lights**: Mac red / yellow / green buttons over every app's own buttons (or on the left, or off).
 - **System Settings for Windows**: a Mac-style settings app with a searchable sidebar covering Wi-Fi, Bluetooth, Sound, Displays, Wallpaper, Storage, Users, Privacy and more, plus every Mac Look option.
 - **Customizable Launchpad**: pin apps to the top, drag to rearrange, rename, hide, change icons, add your own apps.
