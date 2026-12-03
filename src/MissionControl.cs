@@ -77,6 +77,7 @@ namespace MacLook
             ReleaseThumbs();
             canvas.Children.Clear();
             var b = System.Windows.Forms.Screen.PrimaryScreen.Bounds;
+            BuildSpaces(b.Width / scale);
             if (wins.Count == 0)
             {
                 var t = new TextBlock { Text = "No open windows", Foreground = Brushes.White, FontSize = 22, Opacity = 0.75 };
@@ -122,6 +123,54 @@ namespace MacLook
             }
             animStart = DateTime.Now;
             if (!animating) { animating = true; CompositionTarget.Rendering += OnFrame; Smooth.Begin(); }
+        }
+
+        // ------------------------------------------------------------------ Spaces (Windows' virtual desktops)
+        /// <summary>
+        /// The strip along the top, like macOS Mission Control's Spaces bar: one pill per Windows virtual desktop
+        /// (read from the registry, where Windows lists them), the current one highlighted, and + to add one.
+        /// Switching sends Windows' own Ctrl+Win+Left/Right shortcut, so nothing undocumented is used.
+        /// </summary>
+        private void BuildSpaces(double widthDip)
+        {
+            var desktops = VirtualDesktops.List();
+            int current = VirtualDesktops.CurrentIndex(desktops);
+            var bar = new StackPanel { Orientation = Orientation.Horizontal };
+            for (int i = 0; i < desktops.Count; i++)
+            {
+                int index = i;
+                var pill = SpacePill(desktops[i].Value, i == current);
+                pill.MouseLeftButtonUp += (s, e) =>
+                {
+                    e.Handled = true;
+                    int delta = index - current;
+                    Dismiss(() => VirtualDesktops.Move(delta));
+                };
+                bar.Children.Add(pill);
+            }
+            var add = SpacePill("+", false);
+            add.ToolTip = "Add a desktop";
+            add.MouseLeftButtonUp += (s, e) => { e.Handled = true; Dismiss(VirtualDesktops.Add); };
+            bar.Children.Add(add);
+            bar.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            Canvas.SetLeft(bar, (widthDip - bar.DesiredSize.Width) / 2);
+            Canvas.SetTop(bar, 18);
+            canvas.Children.Add(bar);
+        }
+
+        private static Border SpacePill(string text, bool current)
+        {
+            var b = new Border
+            {
+                CornerRadius = new CornerRadius(10), Padding = new Thickness(14, 6, 14, 7), Margin = new Thickness(5, 0, 5, 0),
+                Background = new SolidColorBrush(current ? Color.FromArgb(0x55, 255, 255, 255) : Color.FromArgb(0x22, 255, 255, 255)),
+                BorderBrush = new SolidColorBrush(Color.FromArgb(current ? (byte)0x66 : (byte)0x26, 255, 255, 255)), BorderThickness = new Thickness(0.8),
+                Cursor = Cursors.Hand,
+                Child = new TextBlock { Text = text, Foreground = Brushes.White, FontSize = 13, FontWeight = current ? FontWeights.SemiBold : FontWeights.Normal }
+            };
+            b.MouseEnter += (s, e) => { if (!current) b.Background = new SolidColorBrush(Color.FromArgb(0x3A, 255, 255, 255)); };
+            b.MouseLeave += (s, e) => { if (!current) b.Background = new SolidColorBrush(Color.FromArgb(0x22, 255, 255, 255)); };
+            return b;
         }
 
         private void BuildOverlay(Thumb t)
@@ -217,5 +266,69 @@ namespace MacLook
             foreach (var t in thumbs) Native.DwmUnregisterThumbnail(t.Handle);
             thumbs.Clear();
         }
+    }
+
+    /// <summary>Windows' virtual desktops, as Windows lists them in the registry (read only).</summary>
+    internal static class VirtualDesktops
+    {
+        private const string Key = @"Software\Microsoft\Windows\CurrentVersion\Explorer\VirtualDesktops";
+
+        /// <summary>Each desktop's id and name ("Desktop 1"... unless the user renamed it). Always at least one.</summary>
+        public static List<KeyValuePair<Guid, string>> List()
+        {
+            var list = new List<KeyValuePair<Guid, string>>();
+            try
+            {
+                using (var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(Key))
+                {
+                    var ids = k == null ? null : k.GetValue("VirtualDesktopIDs") as byte[];
+                    if (ids != null)
+                        for (int i = 0; i + 16 <= ids.Length; i += 16)
+                        {
+                            var bytes = new byte[16];
+                            Array.Copy(ids, i, bytes, 0, 16);
+                            var id = new Guid(bytes);
+                            string name = null;
+                            using (var d = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(Key + @"\Desktops\" + id.ToString("B")))
+                                if (d != null) name = d.GetValue("Name") as string;
+                            list.Add(new KeyValuePair<Guid, string>(id, string.IsNullOrEmpty(name) ? "Desktop " + (list.Count + 1) : name));
+                        }
+                }
+            }
+            catch (Exception ex) { Program.Log(ex); }
+            // Windows only writes the list once there are two or more desktops.
+            if (list.Count == 0) list.Add(new KeyValuePair<Guid, string>(Guid.Empty, "Desktop 1"));
+            return list;
+        }
+
+        public static int CurrentIndex(List<KeyValuePair<Guid, string>> list)
+        {
+            try
+            {
+                using (var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(Key))
+                {
+                    var cur = k == null ? null : k.GetValue("CurrentVirtualDesktop") as byte[];
+                    if (cur != null && cur.Length == 16)
+                    {
+                        var id = new Guid(cur);
+                        for (int i = 0; i < list.Count; i++) if (list[i].Key == id) return i;
+                    }
+                }
+            }
+            catch (Exception ex) { Program.Log(ex); }
+            return 0;
+        }
+
+        /// <summary>Go |delta| desktops left or right with Windows' own shortcut, one step at a time.</summary>
+        public static void Move(int delta)
+        {
+            if (delta == 0) return;
+            byte arrow = delta > 0 ? Native.VK_RIGHT : Native.VK_LEFT;
+            int steps = Math.Abs(delta);
+            for (int i = 0; i < steps; i++)
+                Launcher.Later(60 + i * 180, () => Native.PressKeys(Native.VK_CTRL, Native.VK_WIN, arrow));
+        }
+
+        public static void Add() { Launcher.Later(60, () => Native.PressKeys(Native.VK_CTRL, Native.VK_WIN, (byte)'D')); }
     }
 }

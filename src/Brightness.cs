@@ -15,7 +15,8 @@ namespace MacLook
     {
         private class Display
         {
-            public IntPtr Handle;      // DDC/CI physical monitor; IntPtr.Zero means the laptop panel (WMI)
+            public IntPtr Handle;      // DDC/CI physical monitor. 0 is a valid handle (they're small indexes), so don't test it.
+            public bool Wmi;           // the laptop's built-in panel, driven through WMI instead of a handle
             public bool Primary;
             public uint Min, Max;
             public int Applied = -1;   // last level known to be on the screen, so repeats are skipped
@@ -172,7 +173,7 @@ namespace MacLook
         private static void Release()
         {
             foreach (var d in displays)
-                if (d.Handle != IntPtr.Zero)
+                if (!d.Wmi)
                     try { DestroyPhysicalMonitor(d.Handle); } catch (Exception ex) { Program.Log(ex); }
             displays = new List<Display>();
         }
@@ -198,7 +199,6 @@ namespace MacLook
                 if (!GetPhysicalMonitorsFromHMONITOR(mon.Key, n, arr)) continue;
                 foreach (var pm in arr)
                 {
-                    if (pm.hPhysicalMonitor == IntPtr.Zero) continue;
                     // Read-only capability test. DDC/CI is flaky on some monitors, so give it a second chance.
                     uint min = 0, cur = 0, max = 0;
                     bool ok = false;
@@ -219,14 +219,14 @@ namespace MacLook
         {
             int pct;
             // Desktops have no WMI brightness class at all; the query throws and we just skip it.
-            if (WmiRead(out pct)) found.Add(new Display { Handle = IntPtr.Zero, Min = 0, Max = 100, Applied = pct });
+            if (WmiRead(out pct)) found.Add(new Display { Wmi = true, Min = 0, Max = 100, Applied = pct });
         }
 
         /// <summary>Primary-screen DDC monitor first, then the laptop panel, then any DDC monitor.</summary>
         private static Display MainDisplay()
         {
-            foreach (var d in displays) if (d.Handle != IntPtr.Zero && d.Primary) return d;
-            foreach (var d in displays) if (d.Handle == IntPtr.Zero) return d;
+            foreach (var d in displays) if (!d.Wmi && d.Primary) return d;
+            foreach (var d in displays) if (d.Wmi) return d;
             return displays.Count > 0 ? displays[0] : null;
         }
 
@@ -237,7 +237,7 @@ namespace MacLook
             {
                 var d = MainDisplay();
                 if (d == null) return false;
-                if (d.Handle == IntPtr.Zero)
+                if (d.Wmi)
                 {
                     int pct;
                     if (!WmiRead(out pct)) return false;
@@ -261,7 +261,7 @@ namespace MacLook
         {
             try
             {
-                if (d.Handle == IntPtr.Zero)
+                if (d.Wmi)
                 {
                     int pct = (int)Math.Round(v * 100);
                     if (pct == d.Applied) return;
