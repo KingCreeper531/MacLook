@@ -333,6 +333,89 @@ namespace MacLook
             System.Threading.Thread.Sleep(400);
         }
 
+        /// <summary>
+        /// Stage Manager on three test windows: tuck, switch, then both ways of turning it off. Records which windows
+        /// are minimized at each step; at the end none may be.
+        /// </summary>
+        public static void RunStage(string folder, string testExe)
+        {
+            dir = folder;
+            Directory.CreateDirectory(dir);
+            Program.LogHook = s => { lock (report) { if (s.Contains("Exception") || s.Contains("   at ")) errors.Add(s); else report.Add("  log: " + s); } };
+            var ui = Application.Current.Dispatcher;
+            var t = new System.Threading.Thread(() =>
+            {
+                var procs = new List<System.Diagnostics.Process>();
+                var wins = new List<IntPtr>();
+                try
+                {
+                    System.Threading.Thread.Sleep(1500);
+                    for (int i = 1; i <= 3; i++)
+                    {
+                        // Three different apps (copies of the test app under other names): windows of one app share the stage.
+                        string copy = Path.Combine(Path.GetDirectoryName(testExe), "TestApp" + (char)('A' + i - 1) + ".exe");
+                        if (!File.Exists(copy)) File.Copy(testExe, copy);
+                        var p = System.Diagnostics.Process.Start(copy, (10 + i).ToString());
+                        procs.Add(p);
+                        IntPtr w = IntPtr.Zero;
+                        var clock = System.Diagnostics.Stopwatch.StartNew();
+                        while (w == IntPtr.Zero && clock.ElapsedMilliseconds < 8000) { w = FindTestWindow((uint)p.Id); System.Threading.Thread.Sleep(5); }
+                        wins.Add(w);
+                        System.Threading.Thread.Sleep(1200);
+                    }
+                    Action<string> state = label =>
+                    {
+                        var parts = new List<string>();
+                        for (int i = 0; i < wins.Count; i++)
+                            parts.Add("W" + (i + 1) + "=" + (!Native.IsWindow(wins[i]) ? "gone" : Native.IsIconic(wins[i]) ? "minimized" : Native.IsWindowVisible(wins[i]) ? "shown" : "HIDDEN"));
+                        lock (report) report.Add(label + ": " + string.Join(", ", parts.ToArray()));
+                    };
+                    state("before");
+                    ui.Invoke(new Action(() => { Settings.StageManager = true; StageManager.Start(); }));
+                    System.Threading.Thread.Sleep(2500);
+                    state("Stage Manager on");
+                    ui.Invoke(new Action(() => ShotStrip("stage-strip")));
+                    for (int i = 0; i < wins.Count; i++)
+                    {
+                        IntPtr w = wins[i];
+                        ui.Invoke(new Action(() =>
+                        {
+                            Native.ShowWindow(w, 9 /* SW_RESTORE */);
+                            Native.SetForegroundWindow(w);
+                            StageManager.TestForeground = w;
+                            // A hidden desktop never becomes "foreground", so Windows won't announce the switch: pass
+                            // Stage Manager the same notification Windows sends when a window comes to the front.
+                            typeof(StageManager).GetMethod("OnEvent", BindingFlags.NonPublic | BindingFlags.Static)
+                                .Invoke(null, new object[] { IntPtr.Zero, 3u /* EVENT_SYSTEM_FOREGROUND */, w, 0, 0, 0u, 0u });
+                        }));
+                        System.Threading.Thread.Sleep(1800);
+                        state("switched to W" + (i + 1));
+                    }
+                    ui.Invoke(new Action(() => ShotStrip("stage-strip-after-switching")));
+                    ui.Invoke(new Action(StageManager.Toggle));   // off, animated (Control Center)
+                    System.Threading.Thread.Sleep(3000);
+                    state("turned off (animated)");
+                    ui.Invoke(new Action(() => { Settings.StageManager = true; StageManager.Start(); }));
+                    System.Threading.Thread.Sleep(2000);
+                    state("on again");
+                    ui.Invoke(new Action(StageManager.Stop));       // off at once (quitting)
+                    System.Threading.Thread.Sleep(1500);
+                    state("stopped (quit)");
+                }
+                catch (Exception ex) { lock (report) errors.Add("stage test: " + ex); }
+                foreach (var w in wins) if (w != IntPtr.Zero) Native.PostMessage(w, Native.WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+                foreach (var p in procs) { try { if (!p.WaitForExit(2000)) p.Kill(); } catch { } }
+                ui.BeginInvoke(new Action(Finish));
+            }) { IsBackground = true };
+            t.Start();
+        }
+
+        private static void ShotStrip(string name)
+        {
+            var f = typeof(StageManager).GetField("strip", BindingFlags.NonPublic | BindingFlags.Static);
+            Shot(f == null ? null : (Window)f.GetValue(null), name);
+        }
+
         private static IntPtr FindTestWindow(uint pid)
         {
             IntPtr found = IntPtr.Zero;

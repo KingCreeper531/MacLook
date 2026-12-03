@@ -71,6 +71,9 @@ namespace MacLook
 
         public static bool IsRunning { get { return running; } }
 
+        /// <summary>Self-test only: the "active" window on the hidden desktop (which Windows never makes foreground).</summary>
+        internal static IntPtr TestForeground;
+
         /// <summary>Control Center / Settings switch: flips Settings.StageManager, saves, starts or stops.</summary>
         public static void Toggle()
         {
@@ -403,7 +406,7 @@ namespace MacLook
                 if (!running || Program.IsFullscreen) return;
                 var wait = busyUntil - DateTime.Now;
                 if (wait.TotalMilliseconds > 0) { QueueCheck((int)wait.TotalMilliseconds + 20); return; }
-                IntPtr fg = Native.GetForegroundWindow();
+                IntPtr fg = Program.Headless ? TestForeground : Native.GetForegroundWindow();
                 if (fg == IntPtr.Zero || fg == stage || WindowTracker.IsOwn(fg)) return;
                 IntPtr root = Native.GetAncestor(fg, Native.GA_ROOTOWNER);
                 if (root == stage && stage != IntPtr.Zero) return;   // a dialog of the stage window

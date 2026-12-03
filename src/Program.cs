@@ -167,7 +167,8 @@ namespace MacLook
                     {
                         Try(WindowAnimator.Install);
                         Try(WindowButtons.Start);
-                        SelfTest.RunWindows(selftest, args[wa + 1], 10);
+                        if (Array.IndexOf(args, "--stage") >= 0) SelfTest.RunStage(selftest, args[wa + 1]);
+                        else SelfTest.RunWindows(selftest, args[wa + 1], 10);
                     }
                     else SelfTest.Run(selftest);
                     return;
