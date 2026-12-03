@@ -6,16 +6,20 @@ A macOS-style desktop for Windows 11, rendered in liquid glass. One small `.exe`
 
 - **Menu bar** with the active app's name, File / Edit / View / Window / Help menus that drive the app you're in, Wi-Fi and Sound drop-downs, Spotlight, Control Center and a clock.
 - **Dock** with spring-physics magnification, bounce on launch, open-app dots, Downloads and Recycle Bin. It auto-hides over your windows, pops up when your mouse touches the bottom edge, and stays up when nothing covers it.
-- **Liquid glass** everywhere: the dock, menu bar, menus and panels frost and bend what's behind them, with curved, refracting edges and light catching the rim.
+- **Liquid glass** everywhere: the dock, menu bar, menus and panels frost and bend what's behind them, with curved, refracting edges and light catching the rim. The Dock, menu bar and System Settings follow what's really behind them (live wallpapers too), and a **Liquid Glass** slider in Control Center goes from crystal clear to frosted.
 - **Launchpad**: tap the Windows key for a full-screen grid of every installed app, with search.
 - **Mission Control** (Ctrl+Alt+Up): every open window as a live thumbnail that flies out from where it really is.
-- **Spotlight** (Alt+Space): apps, a calculator and web search.
+- **Spotlight** (Alt+Space): Apps, Files, Actions and Clipboard tabs, a calculator and web search. Clipboard history stays in memory only and skips passwords that apps mark as private.
 - **Control Center** and **Notification Center** with volume, dark mode, media controls, a calendar and more.
 - **Premium icons**: every app icon on a glossy rounded plate, or set your own PNG per app (right-click → Change Icon…).
 - **Glass window frames**: frosted title bars and rounded corners on every app window, including File Explorer.
-- **Window animations**: a genie effect when you minimize into the dock, and a fade when you close.
+- **Window animations**: every window zooms open once it has finished drawing, shrinks away when it closes, and genies into the dock when you minimize it.
+- **Stage Manager**: the window you're using stays in the middle, the others wait in a 3D strip on the left.
+- **Window tiling**: drag a window to the left, right or top edge for a glass preview, let go to fill that part of the screen (Win+Arrow and Snap layouts keep working).
+- **Live Activities** in the menu bar for music and timers (right-click the clock), and a **Music mini player** with album-art colours.
+- **Screen Saver**: an Aerial flight over mountains with Morning / Day / Evening / Night lighting, or Retro vector lines. It's a screen saver, not a lock.
 - **Window switcher (Alt+Tab)**: every open window as a live card on a glass panel, with a gliding highlight; let go to zoom into the window you picked.
-- **Traffic lights**: Mac red / yellow / green buttons on the active window (left, right, or off).
+- **Traffic lights**: Mac red / yellow / green buttons over every app's own buttons (or on the left, or off).
 - **System Settings for Windows**: a Mac-style settings app with a searchable sidebar covering Wi-Fi, Bluetooth, Sound, Displays, Wallpaper, Storage, Users, Privacy and more, plus every Mac Look option.
 - **Customizable Launchpad**: pin apps to the top, drag to rearrange, rename, hide, change icons, add your own apps.
 - **Hot Corners**, **screenshot shortcuts** (Ctrl+Shift+3 / 4 / 5 with a floating preview), **Force Quit** (Ctrl+Alt+Esc) and **About This PC**.
@@ -39,11 +43,13 @@ Silent options for scripting: `MacLookSetup.exe --silent [--no-launch]` and `Mac
 
 ## Quitting and the Windows taskbar
 
-Mac Look hides the Windows taskbar while it runs and puts it back when you quit (brush icon in the menu bar → **Quit Mac Look**). If it ever gets force-closed and the taskbar stays hidden, run:
+Mac Look hides the Windows taskbar while it runs and puts it back when you quit (brush icon in the menu bar → **Quit Mac Look**). If it ever gets force-closed and something stays changed (taskbar hidden, a window left invisible or minimized, Windows' minimize animation or drag-to-edge snapping off), run:
 
 ```
 MacLook.exe --restore
 ```
+
+The next start of Mac Look does the same.
 
 ## Antivirus warnings
 
@@ -62,6 +68,8 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 ```
 
 `MacLook.exe` and `MacLookSetup.exe` are written next to `build.ps1`. Settings, the dock list and custom icons live in `%AppData%\MacLook`.
+
+**Self-test:** `MacLook.exe --selftest <folder>` opens every part of Mac Look and saves a picture of each into the folder, drawn over your wallpaper (not a screenshot), then quits. Start it on a separate desktop (`CreateDesktop`) and nothing appears on your screen; it never changes your taskbar, settings or other Windows settings. Add `--windows <app.exe>` to open and close that app's windows ten times with the real animations and Mac buttons and log what happened, or `--windows <app.exe> --stage` / `--tiling` to test Stage Manager or tiling.
 
 ## Releasing an update
 
