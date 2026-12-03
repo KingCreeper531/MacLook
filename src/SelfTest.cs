@@ -410,6 +410,62 @@ namespace MacLook
             t.Start();
         }
 
+        /// <summary>Tiling placement: left / right / fill on a normal window, and right on one that can't shrink to half.</summary>
+        public static void RunTiling(string folder, string testExe)
+        {
+            dir = folder;
+            Directory.CreateDirectory(dir);
+            Program.LogHook = s => { lock (report) { if (s.Contains("Exception") || s.Contains("   at ")) errors.Add(s); else report.Add("  log: " + s); } };
+            var ui = Application.Current.Dispatcher;
+            var t = new System.Threading.Thread(() =>
+            {
+                var procs = new List<System.Diagnostics.Process>();
+                try
+                {
+                    System.Threading.Thread.Sleep(1500);
+                    var tiling = typeof(Tiling);
+                    var targetType = tiling.GetNestedType("Target", BindingFlags.NonPublic);
+                    var zoneType = tiling.GetNestedType("Zone", BindingFlags.NonPublic);
+                    var tileRect = tiling.GetMethod("TileRect", BindingFlags.NonPublic | BindingFlags.Static);
+                    var tileTo = tiling.GetMethod("TileTo", BindingFlags.NonPublic | BindingFlags.Static);
+                    var wa = System.Windows.Forms.Screen.PrimaryScreen.WorkingArea;
+                    var work = new Rect(wa.Left, wa.Top, wa.Width, wa.Height);
+                    lock (report) report.Add("work area " + wa);
+                    foreach (var kind in new[] { "normal", "wide" })
+                    {
+                        var p = System.Diagnostics.Process.Start(testExe, "20 " + kind);
+                        procs.Add(p);
+                        IntPtr w = IntPtr.Zero;
+                        var clock = System.Diagnostics.Stopwatch.StartNew();
+                        while (w == IntPtr.Zero && clock.ElapsedMilliseconds < 8000) { w = FindTestWindow((uint)p.Id); System.Threading.Thread.Sleep(5); }
+                        System.Threading.Thread.Sleep(1200);
+                        foreach (var zname in kind == "normal" ? new[] { "Left", "Right", "Fill" } : new[] { "Right", "Left" })
+                        {
+                            object zone = Enum.Parse(zoneType, zname);
+                            var tile = (Rect)tileRect.Invoke(null, new object[] { zone, work, 1.0 });
+                            object target = Activator.CreateInstance(targetType, true);
+                            targetType.GetField("Z").SetValue(target, zone);
+                            targetType.GetField("Tile").SetValue(target, tile);
+                            targetType.GetField("Work").SetValue(target, work);
+                            targetType.GetField("Physical").SetValue(target, false);
+                            ui.Invoke(new Action(() => tileTo.Invoke(null, new object[] { w, target, 0 })));
+                            System.Threading.Thread.Sleep(900);
+                            var fr = Native.FrameRect(w);
+                            bool onTile = Math.Abs(fr.Left - tile.Left) <= 2 && Math.Abs(fr.Top - tile.Top) <= 2 && Math.Abs(fr.Right - tile.Right) <= 2 && Math.Abs(fr.Bottom - tile.Bottom) <= 2;
+                            bool inWork = fr.Left >= wa.Left - 1 && fr.Top >= wa.Top - 1 && fr.Right <= wa.Right + 1 && fr.Bottom <= wa.Bottom + 1;
+                            lock (report) report.Add(kind + " window, " + zname + ": tile " + tile + " -> frame " + fr.Left + "," + fr.Top + "," + (fr.Right - fr.Left) + "," + (fr.Bottom - fr.Top)
+                                + (onTile ? " ON TILE" : "") + (inWork ? " (on screen)" : " (OFF SCREEN)"));
+                        }
+                        Native.PostMessage(w, Native.WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+                    }
+                }
+                catch (Exception ex) { lock (report) errors.Add("tiling test: " + ex); }
+                foreach (var p in procs) { try { if (!p.WaitForExit(2000)) p.Kill(); } catch { } }
+                ui.BeginInvoke(new Action(Finish));
+            }) { IsBackground = true };
+            t.Start();
+        }
+
         private static void ShotStrip(string name)
         {
             var f = typeof(StageManager).GetField("strip", BindingFlags.NonPublic | BindingFlags.Static);
