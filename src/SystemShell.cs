@@ -420,7 +420,8 @@ namespace MacLook
 
         private static bool Confirm(string text)
         {
-            return MessageBox.Show(text, "Mac Look", MessageBoxButton.OKCancel, MessageBoxImage.Question) == MessageBoxResult.OK;
+            // Cancel is the default: a second Enter (or a held key) must never confirm Shut Down by accident.
+            return MessageBox.Show(text, "Mac Look", MessageBoxButton.OKCancel, MessageBoxImage.Question, MessageBoxResult.Cancel) == MessageBoxResult.OK;
         }
 
         public static void Sleep() { System.Windows.Forms.Application.SetSuspendState(System.Windows.Forms.PowerState.Suspend, false, false); }

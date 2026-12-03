@@ -369,7 +369,7 @@ namespace MacLook
                 stageCircle.SetResourceReference(Border.BackgroundProperty, Settings.StageManager ? "Accent" : "Inactive");
             }, new Thickness(0, 0, 5, 0)));
             row3.Children.Add(SmallTile(Circle("", false, 34), "Screen Saver", () => { HidePanel(); Launcher.Later(250, ScreenSaver.Show); }, new Thickness(5, 0, 5, 0)));
-            row3.Children.Add(SmallTile(Circle("", false, 34), "Mini Player", () => { HidePanel(); MiniPlayer.Toggle(); }, new Thickness(5, 0, 0, 0)));
+            row3.Children.Add(SmallTile(Circle("", false, 34), "Mini Player", () => { HidePanel(); MiniPlayer.Show(); }, new Thickness(5, 0, 0, 0)));
             stack.Children.Add(row3);
 
             // Display
@@ -429,7 +429,7 @@ namespace MacLook
             words.Children.Add(nowTitle);
             words.Children.Add(nowArtist);
             info.Children.Add(words);
-            Clickable(info, () => { HidePanel(); MiniPlayer.Toggle(); });
+            Clickable(info, () => { HidePanel(); MiniPlayer.Show(); });
             media.Children.Add(info);
             NowPlaying.Changed += UpdateNowPlaying;
             var mediaModule = Module(media);

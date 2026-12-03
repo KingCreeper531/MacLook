@@ -68,17 +68,30 @@ namespace MacLook
             }
         }
 
-        /// <summary>Stops every running Mac Look except this process.</summary>
+        /// <summary>Signalled to ask a running Mac Look to quit properly (it puts the taskbar, windows and settings back).</summary>
+        public const string QuitEventName = @"Local\MacLook.Quit";
+
+        /// <summary>
+        /// Stops every running Mac Look except this process: asks it to quit first, so it tidies up after itself,
+        /// and only ends it by force if it doesn't within a few seconds.
+        /// </summary>
         public static void StopRunning()
         {
             int self;
             using (var me = Process.GetCurrentProcess()) self = me.Id;
+            try
+            {
+                System.Threading.EventWaitHandle quit;
+                if (System.Threading.EventWaitHandle.TryOpenExisting(QuitEventName, out quit))
+                    using (quit) quit.Set();
+            }
+            catch { }
             foreach (var p in Process.GetProcessesByName("MacLook"))
             {
                 using (p)
                 {
                     if (p.Id == self) continue;
-                    try { p.Kill(); p.WaitForExit(5000); } catch { }   // already gone, or not ours to stop
+                    try { if (!p.WaitForExit(4000)) { p.Kill(); p.WaitForExit(5000); } } catch { }   // already gone, or not ours to stop
                 }
             }
         }

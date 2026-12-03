@@ -81,7 +81,7 @@ namespace MacLook
                 try { return FromHBitmap(hbm); }
                 finally { DeleteObject(hbm); }
             }
-            catch (Exception ex) { Program.Log("Icon for " + path + ": " + ex.Message); return null; }
+            catch (Exception ex) { Program.Log("Icon load failed: " + ex.Message); return null; }   // no paths in the log
             finally { if (o != null) Marshal.ReleaseComObject(o); }
         }
 

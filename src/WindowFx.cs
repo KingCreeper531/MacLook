@@ -295,6 +295,8 @@ namespace MacLook
         {
             frame = Rect.Empty;
             if (h == IntPtr.Zero || !Native.IsWindow(h)) return null;
+            // A "Not Responding" app would keep PrintWindow (and whichever thread called it) waiting.
+            if (IsHungAppWindow(h)) return null;
             Native.RECT wr, fr = Native.FrameRect(h);
             if (!Native.GetWindowRect(h, out wr)) return null;
             int w = wr.Right - wr.Left, hh = wr.Bottom - wr.Top;
@@ -424,6 +426,7 @@ namespace MacLook
                 if (r.Right - r.Left < 160 || r.Bottom - r.Top < 120) return;
                 var bg = launchBg;
                 var from = launchFrom;
+                seen.Add(hwnd);   // the launch animation has it: the general open animation must not hide it too
                 StopLaunchWatch();
 
                 // Cover the new window right away with what was behind it, then grow its picture from the icon.
@@ -604,6 +607,14 @@ namespace MacLook
         // ------------------------------------------------------------------ every new window opens with a zoom
         [System.Runtime.InteropServices.DllImport("user32.dll")]
         private static extern bool SetLayeredWindowAttributes(IntPtr h, uint key, byte alpha, uint flags);
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern bool GetLayeredWindowAttributes(IntPtr h, out uint key, out byte alpha, out uint flags);
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern bool RedrawWindow(IntPtr h, IntPtr rect, IntPtr region, uint flags);
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern bool IsHungAppWindow(IntPtr h);
+        private const uint RDW_INVALIDATE = 0x1, RDW_ERASE = 0x4, RDW_ALLCHILDREN = 0x80, RDW_FRAME = 0x400;
+        private static readonly string OpeningFile = System.IO.Path.Combine(Config.Dir, "opening-windows.txt");
         private const long WS_EX_LAYERED = 0x80000;
         private const uint LWA_ALPHA = 2;
         private const int DWMWA_TRANSITIONS_FORCEDISABLED = 3;
@@ -660,6 +671,7 @@ namespace MacLook
                 Native.SetWindowLongPtr(hwnd, Native.GWL_EXSTYLE, new IntPtr(ex | WS_EX_LAYERED));
                 SetLayeredWindowAttributes(hwnd, 0, 0, LWA_ALPHA);
                 opening[hwnd] = ex;
+                SaveOpening();   // if Mac Look is killed right now, --restore / the next start can still show it
 
                 IntPtr h = hwnd;
                 Launcher.Later(OpenMaxHiddenMs, () => Reveal(h));   // safety net: never stays hidden
@@ -709,7 +721,8 @@ namespace MacLook
                 try
                 {
                     if (!opening.ContainsKey(h)) return;   // the safety net already showed it
-                    if (shot == null) { Reveal(h); return; }
+                    // Closed or hidden meanwhile (a splash screen, minimised to the tray): no ghost picture.
+                    if (shot == null || !Native.IsWindow(h) || !Native.IsWindowVisible(h)) { Reveal(h); return; }
                     var from = new Rect(at.X + at.Width * 0.05, at.Y + at.Height * 0.05, at.Width * 0.9, at.Height * 0.9);
                     new PopOverlay(shot, from, at, () => Reveal(h)).Run();
                 }
@@ -761,18 +774,88 @@ namespace MacLook
             long ex;
             if (!opening.TryGetValue(h, out ex)) return;
             opening.Remove(h);
+            SaveOpening();
             try
             {
                 if (!Native.IsWindow(h)) return;
-                SetLayeredWindowAttributes(h, 0, 255, LWA_ALPHA);
-                long cur = Native.GetWindowLongPtr(h, Native.GWL_EXSTYLE).ToInt64();
-                if ((ex & WS_EX_LAYERED) == 0) Native.SetWindowLongPtr(h, Native.GWL_EXSTYLE, new IntPtr(cur & ~WS_EX_LAYERED));
-                if (Settings.WindowButtons == "off")
+                Unhide(h, ex);
+                // Windows' own open/close animation stays off only where Mac buttons cover the window.
+                if (!WindowButtons.Covers(h))
                 {
                     int off = 0;
                     Native.DwmSetWindowAttribute(h, DWMWA_TRANSITIONS_FORCEDISABLED, ref off, 4);
                 }
                 WindowButtons.Poke(h);   // its Mac buttons were held back while it was hidden: show them now
+            }
+            catch (Exception e) { Program.Log(e); }
+        }
+
+        /// <summary>
+        /// Undo our "invisible while opening" on one window, unless the app has since taken over its own
+        /// transparency (made itself layered with its own opacity): then it's the app's, and we leave it.
+        /// </summary>
+        private static void Unhide(IntPtr h, long originalEx)
+        {
+            uint key, flags;
+            byte alpha;
+            long cur = Native.GetWindowLongPtr(h, Native.GWL_EXSTYLE).ToInt64();
+            if ((cur & WS_EX_LAYERED) == 0) return;   // not layered any more: nothing of ours left
+            if (!GetLayeredWindowAttributes(h, out key, out alpha, out flags) || alpha != 0 || flags != LWA_ALPHA) return;
+            SetLayeredWindowAttributes(h, 0, 255, LWA_ALPHA);
+            if ((originalEx & WS_EX_LAYERED) == 0) Native.SetWindowLongPtr(h, Native.GWL_EXSTYLE, new IntPtr(cur & ~WS_EX_LAYERED));
+            // After leaving layered mode a window must repaint, or an idle app can show black or stale content.
+            RedrawWindow(h, IntPtr.Zero, IntPtr.Zero, RDW_ERASE | RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN);
+        }
+
+        private static void SaveOpening()
+        {
+            if (Program.Headless) return;
+            try
+            {
+                if (opening.Count == 0) { if (System.IO.File.Exists(OpeningFile)) System.IO.File.Delete(OpeningFile); return; }
+                System.IO.File.WriteAllLines(OpeningFile, opening.Select(kv => kv.Key.ToInt64() + " " + kv.Value).ToArray());
+            }
+            catch (Exception e) { Program.Log(e); }
+        }
+
+        /// <summary>
+        /// Mac Look was stopped while windows were opening (killed, crashed): make those windows visible again.
+        /// Run by --restore, --uninstall and at every start. Also turns Windows' own open/close animation back
+        /// on for app windows (Mac buttons turn it off per window while they cover it).
+        /// </summary>
+        public static void RevealLeftovers(bool resetTransitions)
+        {
+            try
+            {
+                if (System.IO.File.Exists(OpeningFile))
+                {
+                    foreach (var line in System.IO.File.ReadAllLines(OpeningFile))
+                    {
+                        var parts = line.Split(' ');
+                        long hv, ex;
+                        if (parts.Length != 2 || !long.TryParse(parts[0], out hv) || !long.TryParse(parts[1], out ex)) continue;
+                        var h = new IntPtr(hv);
+                        if (Native.IsWindow(h)) Unhide(h, ex);
+                    }
+                    System.IO.File.Delete(OpeningFile);
+                }
+                if (!resetTransitions) return;
+                uint me = (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
+                Native.EnumWindows((h, l) =>
+                {
+                    try
+                    {
+                        uint pid;
+                        Native.GetWindowThreadProcessId(h, out pid);
+                        if (pid != me && Native.IsWindowVisible(h) && IsAppWindow(h))
+                        {
+                            int off = 0;
+                            Native.DwmSetWindowAttribute(h, DWMWA_TRANSITIONS_FORCEDISABLED, ref off, 4);
+                        }
+                    }
+                    catch { }
+                    return true;
+                }, IntPtr.Zero);
             }
             catch (Exception e) { Program.Log(e); }
         }

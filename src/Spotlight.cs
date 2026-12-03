@@ -419,7 +419,8 @@ namespace MacLook
                 {
                     Title = f.Name, Subtitle = FolderLabel(path),
                     IconGlyph = f.IsDir ? "" : "",
-                    LoadIcon = () => IconLoader.Get(path, 64),
+                    // A file on a network share that's offline would stall the whole UI while Windows looks for its icon.
+                    LoadIcon = path.StartsWith(@"\\") ? (Func<ImageSource>)null : () => IconLoader.Get(path, 64),
                     Run = () => Launcher.Open(path),
                     Reveal = () => Reveal(path)
                 });
@@ -529,7 +530,7 @@ namespace MacLook
             }
             string what = n > 0 ? n + (n == 1 ? " item" : " items") : "the items";
             if (MessageBox.Show("Are you sure you want to permanently erase " + what + " in the Recycle Bin?\n\nYou can't undo this action.",
-                    "Mac Look", MessageBoxButton.OKCancel, MessageBoxImage.Warning) != MessageBoxResult.OK) return;
+                    "Mac Look", MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel) != MessageBoxResult.OK) return;
             Native.SHEmptyRecycleBin(IntPtr.Zero, null, SHERB_NOCONFIRMATION);   // we already asked
         }
 

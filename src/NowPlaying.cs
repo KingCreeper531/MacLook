@@ -50,10 +50,16 @@ namespace MacLook
         private static double posSec, startSec;
         private static DateTime posStamp = DateTime.UtcNow, seekAt = DateTime.MinValue;
         private static string trackKey = "", artKey = "";
-        private static int artSeq;
-        private static bool stopped, started;
+        private static long artHash;                 // content hash of the bytes behind Art (0: none)
+        private static object lastThumb;             // the thumbnail Art was last loaded from
+        private static int artSeq, mediaSeq, pollCount;
+        private static int mediaApplied;             // UI thread: seq of the newest media read applied so far
+        private static int gen;                      // bumped by Start and Stop, so a late reply from an older Start is ignored
+        private static volatile bool stopped;
+        private static bool started;
 
         private const int PollMs = 2000;                 // safety net for apps that forget to raise events
+        private const int MediaPollEvery = 15;           // re-read title/art every 15th poll (30 s) in case an event was missed
         private const uint MaxArtBytes = 8 * 1024 * 1024;
         private const double SeekTrustSec = 6;           // how long our own seek beats older timeline reports
 
@@ -76,29 +82,42 @@ namespace MacLook
             started = true;
             ui = Dispatcher.CurrentDispatcher;
             stopped = false;
-            try { StartCore(); }
+            int g;
+            lock (gate) g = ++gen;
+            try { StartCore(g); }
             catch (Exception ex) { Available = false; Program.Log("Now Playing unavailable: " + ex.Message); }
         }
 
         // Separate and not inlined: on a Windows without SMTC the type load fails when this method is
         // compiled, which Start can then catch.
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private static void StartCore()
+        private static void StartCore(int g)
         {
             var op = MC.GlobalSystemMediaTransportControlsSessionManager.RequestAsync();
             op.Completed = (o, status) =>
             {
                 try
                 {
-                    if (status != WF.AsyncStatus.Completed || stopped) return;
+                    if (status != WF.AsyncStatus.Completed) return;
                     var m = o.GetResults();
                     if (m == null) return;
-                    lock (gate) manager = m;
+                    lock (gate)
+                    {
+                        if (stopped || g != gen) return;   // Stop (or a newer Start) came first
+                        manager = m;
+                    }
                     m.CurrentSessionChanged += OnCurrentSessionChanged;
                     m.SessionsChanged += OnSessionsChanged;
+                    bool stale;
+                    lock (gate)
+                    {
+                        // Stop may have run while we subscribed; then it couldn't see these handlers.
+                        stale = stopped || g != gen;
+                        if (!stale) poll = new Timer(s => SafePoll(), null, PollMs, PollMs);
+                    }
+                    if (stale) { Unsubscribe(m); return; }
                     Post(() => { Available = true; Raise(); });
                     PickSession();
-                    poll = new Timer(s => SafePoll(), null, PollMs, PollMs);
                 }
                 catch (Exception ex) { Program.Log(ex); }
             };
@@ -108,22 +127,45 @@ namespace MacLook
         {
             stopped = true;
             started = false;
+            Timer t;
+            MC.GlobalSystemMediaTransportControlsSession s;
+            MC.GlobalSystemMediaTransportControlsSessionManager m;
+            lock (gate)
+            {
+                gen++;
+                t = poll; poll = null;
+                s = session; session = null;
+                m = manager; manager = null;
+            }
+            try { if (t != null) t.Dispose(); } catch (Exception ex) { Program.Log(ex); }
             try
             {
-                if (poll != null) { poll.Dispose(); poll = null; }
-                lock (gate)
-                {
-                    if (session != null) Detach(session);
-                    session = null;
-                    if (manager != null)
-                    {
-                        manager.CurrentSessionChanged -= OnCurrentSessionChanged;
-                        manager.SessionsChanged -= OnSessionsChanged;
-                    }
-                    manager = null;
-                }
+                if (s != null) Detach(s);
+                if (m != null) Unsubscribe(m);
             }
             catch (Exception ex) { Program.Log(ex); }
+
+            // Forget the old state so nothing keeps showing a "playing" track. Post() drops work once
+            // stopped, so this goes to the UI thread directly.
+            var d = ui;
+            if (d == null) return;
+            Action clear = () =>
+            {
+                try { ResetState(true); HasSession = false; AppName = ""; Raise(); }
+                catch (Exception ex) { Program.Log(ex); }
+            };
+            if (d.CheckAccess()) clear();
+            else d.BeginInvoke(clear);
+        }
+
+        private static void Unsubscribe(MC.GlobalSystemMediaTransportControlsSessionManager m)
+        {
+            try
+            {
+                m.CurrentSessionChanged -= OnCurrentSessionChanged;
+                m.SessionsChanged -= OnSessionsChanged;
+            }
+            catch { }
         }
 
         // ------------------------------------------------------------------ controls (fire and forget)
@@ -210,65 +252,92 @@ namespace MacLook
                 if (stopped) return;
                 PickSession();
                 var s = Current();
-                if (s != null) { ReadPlayback(s); ReadTimeline(s); }
+                if (s == null) return;
+                ReadPlayback(s);
+                ReadTimeline(s);
+                // No title yet (the last read failed or was dropped), or now and then in case an app forgot its event.
+                if (trackKey.Length == 0 || Interlocked.Increment(ref pollCount) % MediaPollEvery == 0) ReadMedia(s);
             }
             catch (Exception ex) { Program.Log(ex); }
         }
 
-        /// <summary>Windows' "current" session, unless another app is the one actually playing.</summary>
+        /// <summary>Windows' "current" session, unless another one is the one actually playing.</summary>
         private static void PickSession()
         {
             try
             {
+                if (stopped) return;
                 MC.GlobalSystemMediaTransportControlsSessionManager m;
                 lock (gate) m = manager;
                 if (m == null) return;
-                var pick = m.GetCurrentSession();
+                var all = new List<MC.GlobalSystemMediaTransportControlsSession>();
+                foreach (var x in m.GetSessions()) if (x != null) all.Add(x);
+                var winCurrent = m.GetCurrentSession();
+                var pick = winCurrent;
                 if (pick == null || !Playing(pick))
                 {
-                    foreach (var s in m.GetSessions())
-                        if (Playing(s)) { pick = s; break; }
-                    if (pick == null)
-                        foreach (var s in m.GetSessions()) { pick = s; break; }
+                    foreach (var x in all)
+                        if (Playing(x)) { pick = x; break; }
+                    if (pick == null && all.Count > 0) pick = all[0];
                 }
-                bool changed;
+
+                // Sessions are compared as objects, so two windows of one browser are told apart. Only move off
+                // the held session when it has gone, or when the pick is playing and the held one isn't.
+                var cur = Current();
+                bool change, quiet = false;
+                if (ReferenceEquals(pick, cur)) change = false;
+                else if (pick == null || cur == null) change = true;
+                else
+                {
+                    bool takeOver = Playing(pick) && !Playing(cur);
+                    change = takeOver || !Present(cur, all, winCurrent);
+                    // Windows hands out a separate object for the "current" session than for the same one in the
+                    // list; a same-app swap that isn't a takeover is probably that, so keep what we show.
+                    quiet = change && !takeOver && SameApp(pick, cur);
+                }
+                if (!change) return;
                 lock (gate)
                 {
-                    changed = !SameSession(pick, session);
-                    if (changed)
-                    {
-                        if (session != null) Detach(session);
-                        session = pick;
-                        if (pick != null) Attach(pick);
-                    }
+                    if (stopped || !ReferenceEquals(session, cur)) return;   // stopped, or another pick won the race
+                    if (session != null) Detach(session);
+                    session = pick;
+                    if (pick != null) Attach(pick);
                 }
-                if (!changed) return;
-                if (pick == null)
+
+                var p = pick;
+                string app = p != null ? Friendly(AppId(p)) : "";
+                Post(() =>
                 {
-                    Post(() =>
-                    {
-                        HasSession = false; IsPlaying = false;
-                        Title = Artist = Album = AppName = "";
-                        Art = Ambient = null; HasTint = false; trackKey = artKey = "";
-                        DurationSec = 0; posSec = 0;
-                        Raise();
-                    });
-                    return;
-                }
-                string app = Friendly(pick.SourceAppUserModelId);
-                Post(() => { HasSession = true; AppName = app; });
-                ReadPlayback(pick);
-                ReadTimeline(pick);
-                ReadMedia(pick);
+                    if (!IsCurrent(p)) return;   // switched again meanwhile
+                    if (!quiet) ResetState(p == null);
+                    HasSession = p != null;
+                    AppName = app;
+                    Raise();
+                });
+                if (p == null) return;
+                ReadPlayback(p);
+                ReadTimeline(p);
+                ReadMedia(p);
             }
             catch (Exception ex) { Program.Log(ex); }
         }
 
-        private static bool SameSession(MC.GlobalSystemMediaTransportControlsSession a, MC.GlobalSystemMediaTransportControlsSession b)
+        private static bool Present(MC.GlobalSystemMediaTransportControlsSession s, List<MC.GlobalSystemMediaTransportControlsSession> all, MC.GlobalSystemMediaTransportControlsSession winCurrent)
         {
-            if (ReferenceEquals(a, b)) return true;
-            if (a == null || b == null) return false;
-            try { return a.SourceAppUserModelId == b.SourceAppUserModelId; } catch { return false; }
+            if (ReferenceEquals(s, winCurrent)) return true;
+            foreach (var x in all) if (ReferenceEquals(x, s)) return true;
+            return false;
+        }
+
+        private static bool SameApp(MC.GlobalSystemMediaTransportControlsSession a, MC.GlobalSystemMediaTransportControlsSession b)
+        {
+            string x = AppId(a), y = AppId(b);
+            return x != null && x == y;
+        }
+
+        private static string AppId(MC.GlobalSystemMediaTransportControlsSession s)
+        {
+            try { return s.SourceAppUserModelId; } catch { return null; }   // the app may already be gone
         }
 
         private static bool Playing(MC.GlobalSystemMediaTransportControlsSession s)
@@ -308,6 +377,23 @@ namespace MacLook
             lock (gate) return ReferenceEquals(s, session);
         }
 
+        /// <summary>UI thread: forgets the old session's track, art and timeline (and cancels its pending art).</summary>
+        private static void ResetState(bool stopPlaying)
+        {
+            Title = Artist = Album = "";
+            TrackNumber = TrackCount = 0;
+            Art = Ambient = null; HasTint = false;
+            trackKey = artKey = ""; artHash = 0; lastThumb = null;
+            artSeq++;
+            DurationSec = 0; posSec = 0; startSec = 0;
+            posStamp = DateTime.UtcNow; seekAt = DateTime.MinValue;
+            Shuffle = null; Repeat = -1;
+            CanPlayPause = CanNext = CanPrevious = CanSeek = CanShuffle = CanRepeat = false;
+            // Between two sessions the new one's playback read follows at once; dropping IsPlaying here
+            // would look like a pause to the menu bar pill.
+            if (stopPlaying) IsPlaying = false;
+        }
+
         // ------------------------------------------------------------------ reading
         private static void ReadPlayback(MC.GlobalSystemMediaTransportControlsSession s)
         {
@@ -327,6 +413,7 @@ namespace MacLook
                 bool csh = c.IsShuffleEnabled, cr = c.IsRepeatEnabled;
                 Post(() =>
                 {
+                    if (!IsCurrent(s)) return;   // the session changed while this was on its way
                     bool diff = playing != IsPlaying || shuffle != Shuffle || repeat != Repeat || cpp != CanPlayPause || cn != CanNext
                              || cp != CanPrevious || cs != CanSeek || csh != CanShuffle || cr != CanRepeat;
                     if (playing != IsPlaying) Rebase(IsPlaying);
@@ -351,10 +438,12 @@ namespace MacLook
                 DateTime stamp = t.LastUpdatedTime.UtcDateTime;
                 DateTime now = DateTime.UtcNow;
                 bool stale = stamp < seekAt;
-                // Some apps report no or nonsense update times; then assume "just now".
-                if (stamp > now || (now - stamp).TotalMinutes > 30) stamp = now;
+                // Many apps only update this time on play, pause and seek, so an old one is normal on a long video.
+                // Only distrust a time that can't be right: in the future, unset, or one that runs past the end.
+                if (stamp > now || stamp.Year < 2000 || (dur > 0 && pos + (now - stamp).TotalSeconds > dur)) stamp = now;
                 Post(() =>
                 {
+                    if (!IsCurrent(s)) return;
                     // Many apps only refresh their timeline lazily: don't let an old report undo our own seek.
                     bool keepOurs = stale && (DateTime.UtcNow - seekAt).TotalSeconds < SeekTrustSec;
                     double before = PositionSec;
@@ -363,6 +452,8 @@ namespace MacLook
                     DurationSec = dur;
                     if (!keepOurs) { posSec = pos; posStamp = stamp; }
                     if (durChanged || Math.Abs(PositionSec - before) > 1.5) Raise();
+                    // A new length usually means a new track: make sure the title isn't left behind.
+                    if (durChanged && dur > 0) ThreadPool.QueueUserWorkItem(x => ReadMedia(s));
                 });
             }
             catch (Exception ex) { Program.Log(ex); }
@@ -373,6 +464,8 @@ namespace MacLook
             try
             {
                 if (!IsCurrent(s)) return;
+                // Reads can finish out of order: an older one must never overwrite a newer one.
+                int seq = Interlocked.Increment(ref mediaSeq);
                 var op = s.TryGetMediaPropertiesAsync();
                 op.Completed = (o, st) =>
                 {
@@ -388,7 +481,11 @@ namespace MacLook
                         var thumb = p.Thumbnail;
                         Post(() =>
                         {
+                            // Older than what's already shown: drop it. (A newer read that failed doesn't block it.)
+                            if (seq < mediaApplied || !IsCurrent(s)) return;
+                            mediaApplied = seq;
                             bool newTrack = key != trackKey;
+                            bool diff = newTrack || num != TrackNumber || count != TrackCount;
                             Title = title; Artist = artist; Album = album; TrackNumber = num; TrackCount = count;
                             if (newTrack)
                             {
@@ -396,10 +493,16 @@ namespace MacLook
                                 TrackVersion++;
                                 // Keep the old art until the new picture is decoded (no grey flash between songs),
                                 // unless the new track has none at all.
-                                if (thumb == null) { Art = Ambient = null; HasTint = false; artKey = ""; }
+                                if (thumb == null) { Art = Ambient = null; HasTint = false; artKey = ""; artHash = 0; lastThumb = null; artSeq++; }
                             }
-                            Raise();
-                            if (thumb != null && (newTrack || artKey != key || Art == null)) LoadArt(thumb, key);
+                            if (diff) Raise();
+                            // A new thumbnail object may hold a new picture for the same track; LoadArt skips
+                            // the decode if the bytes turn out the same.
+                            if (thumb != null && (newTrack || artKey != key || Art == null || !ReferenceEquals(thumb, lastThumb)))
+                            {
+                                lastThumb = thumb;
+                                LoadArt(thumb, key);
+                            }
                         });
                     }
                     catch (Exception ex) { Program.Log(ex); }
@@ -408,10 +511,11 @@ namespace MacLook
             catch (Exception ex) { Program.Log(ex); }
         }
 
-        /// <summary>Reads the thumbnail's bytes off the UI thread, then decodes them on it.</summary>
+        /// <summary>UI thread: reads the thumbnail's bytes, then decodes them, both off the UI thread.</summary>
         private static void LoadArt(WS.IRandomAccessStreamReference thumb, string key)
         {
             int seq = ++artSeq;
+            long shown = Art != null ? artHash : 0;
             ThreadPool.QueueUserWorkItem(x =>
             {
                 try
@@ -419,34 +523,106 @@ namespace MacLook
                     var open = thumb.OpenReadAsync();
                     open.Completed = (o, st) =>
                     {
+                        WS.IRandomAccessStreamWithContentType stream = null;
+                        WS.DataReader reader = null;
+                        bool handedOn = false;   // the load callback below owns (and disposes) stream and reader
                         try
                         {
                             if (st != WF.AsyncStatus.Completed) return;
-                            var stream = o.GetResults();
+                            stream = o.GetResults();
+                            if (stream == null) return;
                             ulong size = stream.Size;
-                            if (size == 0 || size > MaxArtBytes) { stream.Dispose(); return; }
-                            var reader = new WS.DataReader(stream.GetInputStreamAt(0));
+                            if (size == 0 || size > MaxArtBytes) return;
+                            reader = new WS.DataReader(stream.GetInputStreamAt(0));
                             var load = reader.LoadAsync((uint)size);
+                            var r = reader;
+                            var sm = stream;
+                            handedOn = true;
                             load.Completed = (lo, lst) =>
                             {
+                                byte[] bytes = null;
                                 try
                                 {
-                                    if (lst != WF.AsyncStatus.Completed) return;
-                                    uint got = lo.GetResults();
-                                    var bytes = new byte[got];
-                                    reader.ReadBytes(bytes);
-                                    reader.Dispose();
-                                    stream.Dispose();
-                                    Post(() => { if (seq == artSeq && key == trackKey) SetArt(bytes, key); });
+                                    if (lst == WF.AsyncStatus.Completed)
+                                    {
+                                        uint got = lo.GetResults();
+                                        bytes = new byte[got];
+                                        r.ReadBytes(bytes);
+                                    }
                                 }
-                                catch (Exception ex) { Program.Log(ex); }
+                                catch (Exception ex) { Program.Log(ex); bytes = null; }
+                                finally { Dispose(r); Dispose(sm); }
+                                if (bytes != null && bytes.Length > 0) ThreadPool.QueueUserWorkItem(y => DecodeArt(bytes, key, seq, shown));
+                                else ArtFailed(key, seq);
                             };
                         }
-                        catch (Exception ex) { Program.Log(ex); }
+                        catch (Exception ex) { Program.Log(ex); handedOn = false; }
+                        finally
+                        {
+                            if (!handedOn) { Dispose(reader); Dispose(stream); ArtFailed(key, seq); }
+                        }
                     };
                 }
-                catch (Exception ex) { Program.Log(ex); }
+                catch (Exception ex) { Program.Log(ex); ArtFailed(key, seq); }
             });
+        }
+
+        /// <summary>Pool thread: decodes the art and its backdrop, then hands the finished, frozen pictures over.</summary>
+        private static void DecodeArt(byte[] bytes, string key, int seq, long shown)
+        {
+            try
+            {
+                if (seq != Thread.VolatileRead(ref artSeq)) return;   // a newer picture is already on its way
+                long hash = Hash(bytes);
+                if (hash == shown)
+                {
+                    // Same picture as the one showing (say, the next song of the album): nothing to decode.
+                    Post(() => { if (seq == artSeq && key == trackKey && Art != null && artHash == hash) artKey = key; });
+                    return;
+                }
+                BitmapSource art, amb;
+                Color tint;
+                Decode(bytes, out art, out amb, out tint);
+                Post(() =>
+                {
+                    if (seq != artSeq || key != trackKey) return;
+                    Art = art; Ambient = amb; Tint = tint; HasTint = true;
+                    artKey = key; artHash = hash;
+                    Raise();
+                });
+            }
+            catch (Exception ex) { Program.Log(ex); ArtFailed(key, seq); }
+        }
+
+        /// <summary>The newest art load failed: don't leave the previous song's picture and colour up.</summary>
+        private static void ArtFailed(string key, int seq)
+        {
+            Post(() =>
+            {
+                // Art that already belongs to this track (from an earlier load) is still right, so it stays.
+                if (seq != artSeq || key != trackKey || artKey == key) return;
+                if (Art == null && Ambient == null && !HasTint) return;
+                Art = Ambient = null; HasTint = false; artKey = ""; artHash = 0;
+                Raise();
+            });
+        }
+
+        private static void Dispose(IDisposable d)
+        {
+            if (d == null) return;
+            try { d.Dispose(); } catch { }
+        }
+
+        /// <summary>64-bit FNV-1a of the bytes: enough to tell whether a picture really changed.</summary>
+        private static long Hash(byte[] b)
+        {
+            unchecked
+            {
+                ulong h = 14695981039346656037UL;
+                for (int i = 0; i < b.Length; i++) { h ^= b[i]; h *= 1099511628211UL; }
+                h ^= (ulong)b.Length;
+                return h == 0 ? 1 : (long)h;
+            }
         }
 
         /// <summary>Self-test only (--selftest): pretend a track is playing, with the given art (PNG/JPEG bytes).</summary>
@@ -458,34 +634,42 @@ namespace MacLook
             CanPlayPause = CanNext = CanPrevious = CanSeek = CanShuffle = CanRepeat = true;
             Shuffle = false; Repeat = 0;
             trackKey = "selftest"; TrackVersion++;
-            if (art != null) SetArt(art, "selftest"); else Raise();
+            if (art != null)
+            {
+                // Decoded right here so the art is up before the test takes its pictures.
+                try
+                {
+                    BitmapSource a, amb;
+                    Color tint;
+                    Decode(art, out a, out amb, out tint);
+                    Art = a; Ambient = amb; Tint = tint; HasTint = true;
+                    artKey = "selftest"; artHash = Hash(art); artSeq++;
+                }
+                catch (Exception ex) { Program.Log(ex); }
+            }
+            Raise();
         }
 
-        private static void SetArt(byte[] bytes, string key)
+        /// <summary>Any thread: the art at up to 400 px, its soft backdrop and its colour, all frozen.</summary>
+        private static void Decode(byte[] bytes, out BitmapSource art, out BitmapSource ambient, out Color tint)
         {
-            try
-            {
-                var bmp = new BitmapImage();
-                bmp.BeginInit();
-                bmp.CacheOption = BitmapCacheOption.OnLoad;
-                bmp.CreateOptions = BitmapCreateOptions.IgnoreColorProfile;
-                bmp.DecodePixelWidth = 400;
-                bmp.StreamSource = new MemoryStream(bytes);
-                bmp.EndInit();
-                bmp.Freeze();
-                Art = bmp;
-                artKey = key;
-                MakeAmbient(bytes);
-                Raise();
-            }
-            catch (Exception ex) { Program.Log(ex); }
+            var bmp = new BitmapImage();
+            bmp.BeginInit();
+            bmp.CacheOption = BitmapCacheOption.OnLoad;
+            bmp.CreateOptions = BitmapCreateOptions.IgnoreColorProfile;
+            bmp.DecodePixelWidth = 400;
+            bmp.StreamSource = new MemoryStream(bytes);
+            bmp.EndInit();
+            bmp.Freeze();
+            art = bmp;
+            ambient = MakeAmbient(bytes, out tint);
         }
 
         /// <summary>
         /// Shrinks the art to 8x8 (the decoder's high-quality downscale does the averaging), finds its most
         /// vivid colour, and smoothly re-enlarges it to 48x48: a cheap, very soft "blurred art" backdrop.
         /// </summary>
-        private static void MakeAmbient(byte[] bytes)
+        private static BitmapSource MakeAmbient(byte[] bytes, out Color tint)
         {
             const int S = 8, Big = 48;
             var small = new BitmapImage();
@@ -511,8 +695,7 @@ namespace MacLook
                 double wgt = 0.02 + sat * sat * (lum > 0.15 && lum < 0.97 ? 1 : 0.1);
                 tr += r * wgt; tg += g * wgt; tb += b * wgt; tw += wgt;
             }
-            Tint = Vivid(tr / tw, tg / tw, tb / tw);
-            HasTint = true;
+            tint = Vivid(tr / tw, tg / tw, tb / tw);
 
             // Bilinear re-enlarge, slightly darkened and saturated so white text stays readable.
             var outPx = new int[Big * Big];
@@ -541,7 +724,7 @@ namespace MacLook
             for (int pass = 0; pass < 2; pass++) { Box(outPx, tmp, Big, 1, 0); Box(tmp, outPx, Big, 0, 1); }
             var amb = BitmapSource.Create(Big, Big, 96, 96, PixelFormats.Bgra32, null, outPx, Big * 4);
             amb.Freeze();
-            Ambient = amb;
+            return amb;
         }
 
         /// <summary>Pushes a colour to a lively, readable brightness for buttons and waveforms.</summary>
@@ -599,7 +782,8 @@ namespace MacLook
         {
             var d = ui;
             if (d == null || stopped) return;
-            d.BeginInvoke(new Action(() => { try { a(); } catch (Exception ex) { Program.Log(ex); } }));
+            // Checked again on arrival: work queued just before Stop() must not bring old state back.
+            d.BeginInvoke(new Action(() => { if (stopped) return; try { a(); } catch (Exception ex) { Program.Log(ex); } }));
         }
 
         private static void Raise()
@@ -673,8 +857,14 @@ namespace MacLook
             try
             {
                 if (meter != null && (DateTime.UtcNow - opened).TotalMilliseconds > RefreshEveryMs) Close();
-                if (meter == null && DateTime.UtcNow >= nextTry) Open();
-                if (meter == null) { nextTry = DateTime.UtcNow.AddSeconds(5); return 0; }   // no speakers: don't retry every frame
+                if (meter == null && DateTime.UtcNow >= nextTry)
+                {
+                    Open();
+                    // No speakers right now: wait a little before asking again (only after a failed try,
+                    // so the wait can't keep sliding forward and stop retries for good).
+                    if (meter == null) nextTry = DateTime.UtcNow.AddSeconds(5);
+                }
+                if (meter == null) return 0;
                 float p;
                 if (meter.GetPeakValue(out p) != 0) { Close(); return 0; }
                 return p < 0 ? 0 : p > 1 ? 1 : p;

@@ -98,6 +98,7 @@ namespace MacLook
         private static TimeSpan left;
         private static DispatcherTimer ticker;
         private static int doneVersion;
+        private static bool doneCounting;
         private const int TickMs = 200;
         private const int DoneShowsMs = 12000;   // "Timer done" stays in the bar this long unless dismissed
 
@@ -162,6 +163,18 @@ namespace MacLook
 
         public static void Repeat() { Start(Total.TotalSeconds > 0 ? Total : TimeSpan.FromMinutes(1)); }
 
+        /// <summary>
+        /// Starts the countdown that clears "Done". Called once the finished timer can actually be seen, so one
+        /// that ends behind a fullscreen game is still there afterwards.
+        /// </summary>
+        public static void DoneShown()
+        {
+            if (!Done || doneCounting) return;
+            doneCounting = true;
+            int v = doneVersion;
+            Launcher.Later(DoneShowsMs, () => { if (v == doneVersion) Dismiss(); });
+        }
+
         /// <summary>Formats a span as m:ss (or h:mm:ss).</summary>
         public static string Format(TimeSpan t)
         {
@@ -219,8 +232,8 @@ namespace MacLook
                 Active = false; Done = true;
                 Run(false);
                 Chime();
-                int v = ++doneVersion;
-                Launcher.Later(DoneShowsMs, () => { if (v == doneVersion) Dismiss(); });
+                ++doneVersion;
+                doneCounting = false;   // the "Done" countdown starts once it's on screen (DoneShown)
                 Raise(Changed);
             }
             catch (Exception ex) { Program.Log(ex); }
@@ -307,7 +320,7 @@ namespace MacLook
         /// <summary>Album art (or a music-note placeholder) filling a rounded square.</summary>
         public static void ShowArt(Border b, TextBlock placeholder)
         {
-            var art = NowPlaying.Art;
+            var art = NowPlaying.HasSession ? NowPlaying.Art : null;   // no session: never an old song's picture
             object tag = art != null ? (object)art : "none";
             if (ReferenceEquals(b.Tag, tag)) return;   // already showing it
             b.Tag = tag;
@@ -377,7 +390,9 @@ namespace MacLook
         private DateTime pausedAt = DateTime.MinValue, heardAt = DateTime.MinValue;
         private int heardTicks;
         private double waveT;
-        private bool wasDone;
+        private bool wasDone, wasPlaying;
+        private bool doneUnseen;   // a timer finished but nobody could see it yet (bar hidden or screen locked)
+        private bool locked;
         private LiveActivityWindow expanded;
         private static readonly double[] speeds = { 7.1, 9.3, 6.2, 8.4 }, phases = { 0.3, 1.9, 3.1, 4.6 };
 
@@ -449,8 +464,48 @@ namespace MacLook
             NowPlaying.Changed += Update;
             LiveTimer.Changed += Update;
             LiveTimer.Tick += UpdateTimerFace;
-            IsVisibleChanged += (s, e) => UpdateWave();
+            IsVisibleChanged += (s, e) => { UpdateWave(); CheckDoneSeen(); };
             Loaded += (s, e) => ApplySettings();
+            try { Microsoft.Win32.SystemEvents.SessionSwitch += OnSessionSwitch; }
+            catch (Exception ex) { Program.Log(ex); }
+        }
+
+        /// <summary>While the screen is locked a finished timer can't be seen, so its card waits for the unlock.</summary>
+        private void OnSessionSwitch(object sender, Microsoft.Win32.SessionSwitchEventArgs e)
+        {
+            var r = e.Reason;
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                try
+                {
+                    if (r == Microsoft.Win32.SessionSwitchReason.SessionLock || r == Microsoft.Win32.SessionSwitchReason.ConsoleDisconnect
+                        || r == Microsoft.Win32.SessionSwitchReason.RemoteDisconnect)
+                        locked = true;
+                    else if (r == Microsoft.Win32.SessionSwitchReason.SessionUnlock || r == Microsoft.Win32.SessionSwitchReason.ConsoleConnect
+                             || r == Microsoft.Win32.SessionSwitchReason.RemoteConnect)
+                    {
+                        locked = false;
+                        CheckDoneSeen();
+                    }
+                }
+                catch (Exception ex) { Program.Log(ex); }
+            }));
+        }
+
+        /// <summary>
+        /// A finished timer pops its card open (and starts the countdown that clears "Done") only once the
+        /// pill can be seen, not behind a fullscreen game or the lock screen.
+        /// </summary>
+        private void CheckDoneSeen()
+        {
+            if (!doneUnseen) return;
+            if (!LiveTimer.Done) { doneUnseen = false; return; }
+            if (!Settings.LiveActivities) { doneUnseen = false; LiveTimer.DoneShown(); return; }   // no pill to wait for
+            if (!IsVisible || locked) return;
+            doneUnseen = false;
+            LiveTimer.DoneShown();
+            // A moment for the pill to spring in and be measured before the card grows out of it.
+            Launcher.Later(380, () => { if (LiveTimer.Done && IsVisible) Expanded().Open(this, false); });
         }
 
         /// <summary>Settings.LiveActivities off = no pill at all.</summary>
@@ -480,10 +535,16 @@ namespace MacLook
         {
             if (NowPlaying.Available)
             {
-                if (!NowPlaying.HasSession) return false;
-                if (NowPlaying.IsPlaying) { pausedAt = DateTime.MinValue; return true; }
-                if (pausedAt == DateTime.MinValue) { pausedAt = DateTime.UtcNow; Launcher.Later(KeepAfterPauseMs + 100, Update); }
-                return (DateTime.UtcNow - pausedAt).TotalMilliseconds < KeepAfterPauseMs;
+                if (!NowPlaying.HasSession) { wasPlaying = false; pausedAt = DateTime.MinValue; return false; }
+                if (NowPlaying.IsPlaying) { wasPlaying = true; pausedAt = DateTime.MinValue; return true; }
+                // Linger only after a real pause, not for a session that was already paused (say, at startup).
+                if (wasPlaying)
+                {
+                    wasPlaying = false;
+                    pausedAt = DateTime.UtcNow;
+                    Launcher.Later(KeepAfterPauseMs + 100, Update);
+                }
+                return pausedAt != DateTime.MinValue && (DateTime.UtcNow - pausedAt).TotalMilliseconds < KeepAfterPauseMs;
             }
             // No SMTC on this PC: live while the speakers have been busy for a few seconds.
             return heardTicks >= 3 && (DateTime.UtcNow - heardAt).TotalSeconds < 4;
@@ -495,9 +556,10 @@ namespace MacLook
             try
             {
                 bool open = expanded != null && expanded.IsOpen;
+                bool music = MusicLive();   // every time, so a pause during a timer is still noticed
                 Kind k = !Settings.LiveActivities ? Kind.None
                        : (LiveTimer.Active || LiveTimer.Done) ? Kind.Timer
-                       : MusicLive() ? Kind.Music : Kind.None;
+                       : music ? Kind.Music : Kind.None;
                 if (k == Kind.None && open && Settings.LiveActivities) k = kind;   // never pull the pill from under an open activity
 
                 if (k != Kind.None)
@@ -521,12 +583,13 @@ namespace MacLook
                 UpdateWave();
                 if (open) expanded.Refresh();
 
-                // A finished timer pops its activity open by itself for a moment.
+                // A finished timer pops its activity open by itself for a moment, once it can be seen.
                 bool done = LiveTimer.Done;
-                if (done && !wasDone && Settings.LiveActivities)
-                    Launcher.Later(380, () => { if (LiveTimer.Done && IsVisible) Expanded().Open(this, false); });
+                if (done && !wasDone) doneUnseen = true;
+                if (!done) doneUnseen = false;
                 if (!done && wasDone && open && !LiveTimer.Active && expanded.ShowsTimer) expanded.Retract();
                 wasDone = done;
+                CheckDoneSeen();
             }
             catch (Exception ex) { Program.Log(ex); }
         }
@@ -555,7 +618,7 @@ namespace MacLook
         private void ShowMusicFace()
         {
             LiveUi.ShowArt(art, artNote);
-            barBrush.Color = NowPlaying.HasTint ? NowPlaying.Tint : Color.FromRgb(0xE8, 0xE8, 0xED);
+            barBrush.Color = NowPlaying.HasSession && NowPlaying.HasTint ? NowPlaying.Tint : Color.FromRgb(0xE8, 0xE8, 0xED);
         }
 
         private void UpdateTimerFace()
@@ -797,6 +860,7 @@ namespace MacLook
                     int v = ++autoCloseVersion;
                     Launcher.Later(AutoCloseMs, () => { if (v == autoCloseVersion && !activated) Retract(); });
                 }
+                if (!IsVisible) return;   // closed again while it was being shown (Retract finished it at once)
                 morph.DampingRatio = 0.7;
                 morph.To(1);
                 refresh.Start();
@@ -810,6 +874,9 @@ namespace MacLook
             if (!IsVisible || closing) return;
             closing = true;
             lastClosed = DateTime.UtcNow;
+            // Already fully shut (e.g. retracted before it began to open): To(0) would do nothing and never
+            // settle, leaving the window stuck, so finish now.
+            if (!morph.Running && morph.Value <= 0) { Finish(); return; }
             morph.DampingRatio = 0.86;
             morph.To(0);
         }
@@ -866,7 +933,7 @@ namespace MacLook
             mArt.Child = mArtNote;
             top.Children.Add(mArt);
             var mini = LiveUi.RoundButton(LiveUi.Glyph(LiveUi.GMini, 13, Brushes.White), 30, LiveUi.Solid(0x26, 0xFF, 0xFF, 0xFF), LiveUi.Solid(0x40, 0xFF, 0xFF, 0xFF),
-                () => { Retract(); MiniPlayer.Toggle(); });
+                () => { Retract(); MiniPlayer.Show(); });
             mini.ToolTip = "Open Mini Player";
             mini.VerticalAlignment = VerticalAlignment.Top;
             DockPanel.SetDock(mini, Dock.Right);
@@ -909,18 +976,16 @@ namespace MacLook
             var controls = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Bottom };
             var clear = Brushes.Transparent;
             var hover = LiveUi.Solid(0x22, 0xFF, 0xFF, 0xFF);
-            controls.Children.Add(LiveUi.RoundButton(LiveUi.Glyph(LiveUi.GPrev, 17, Brushes.White), 40, clear, hover, () => { NowPlaying.Previous(); MediaKeyFallback(0xB1); }));
+            // Without SMTC the buttons press the keyboard's media keys instead (and never touch its types).
+            controls.Children.Add(LiveUi.RoundButton(LiveUi.Glyph(LiveUi.GPrev, 17, Brushes.White), 40, clear, hover, () => { if (NowPlaying.Available) NowPlaying.Previous(); else Native.PressKeys(0xB1); }));
             mPlayGlyph = LiveUi.Glyph(LiveUi.GPlay, 22, Brushes.White);
             mPlay = LiveUi.RoundButton(mPlayGlyph, 46, clear, hover, () => { if (NowPlaying.Available) NowPlaying.PlayPause(); else Native.PressKeys(0xB3); Refresh(); });
             mPlay.Margin = new Thickness(18, 0, 18, 0);
             controls.Children.Add(mPlay);
-            controls.Children.Add(LiveUi.RoundButton(LiveUi.Glyph(LiveUi.GNext, 17, Brushes.White), 40, clear, hover, () => { NowPlaying.Next(); MediaKeyFallback(0xB0); }));
+            controls.Children.Add(LiveUi.RoundButton(LiveUi.Glyph(LiveUi.GNext, 17, Brushes.White), 40, clear, hover, () => { if (NowPlaying.Available) NowPlaying.Next(); else Native.PressKeys(0xB0); }));
             g.Children.Add(controls);
             return g;
         }
-
-        /// <summary>Without SMTC the buttons press the keyboard's media keys instead.</summary>
-        private static void MediaKeyFallback(byte vk) { if (!NowPlaying.Available) Native.PressKeys(vk); }
 
         // ------------------------------------------------------------------ timer card
         private Grid BuildTimer()
@@ -984,18 +1049,19 @@ namespace MacLook
                     return;
                 }
                 LiveUi.ShowArt(mArt, mArtNote);
-                bool any = NowPlaying.HasSession || !NowPlaying.Available;
-                mTitle.Text = !NowPlaying.Available ? "Playing audio" : NowPlaying.Title.Length > 0 ? NowPlaying.Title : any ? "Unknown title" : "Not Playing";
-                mArtist.Text = !NowPlaying.Available ? "Details aren't available on this PC" : NowPlaying.Artist.Length > 0 ? NowPlaying.Artist : NowPlaying.AppName;
-                mPlayGlyph.Text = NowPlaying.IsPlaying || !NowPlaying.Available ? LiveUi.GPause : LiveUi.GPlay;
-                double dur = NowPlaying.DurationSec, pos = NowPlaying.PositionSec;
+                // No session: say so, even if an old track's details are still lying around.
+                bool smtc = NowPlaying.Available, has = NowPlaying.HasSession;
+                mTitle.Text = !smtc ? "Playing audio" : !has ? "Not Playing" : NowPlaying.Title.Length > 0 ? NowPlaying.Title : "Unknown title";
+                mArtist.Text = !smtc ? "Details aren't available on this PC" : !has ? "" : NowPlaying.Artist.Length > 0 ? NowPlaying.Artist : NowPlaying.AppName;
+                mPlayGlyph.Text = (has && NowPlaying.IsPlaying) || !smtc ? LiveUi.GPause : LiveUi.GPlay;
+                double dur = has ? NowPlaying.DurationSec : 0, pos = has ? NowPlaying.PositionSec : 0;
                 bool timeline = dur > 0;
                 mElapsed.Text = timeline ? LiveTimer.Format(TimeSpan.FromSeconds(Math.Floor(pos))) : "";
                 mLeft.Text = timeline ? "-" + LiveTimer.Format(TimeSpan.FromSeconds(Math.Ceiling(dur - pos))) : "";
                 mTrack.Opacity = timeline ? 1 : 0.35;
                 double tw = mTrack.ActualWidth > 0 ? mTrack.ActualWidth : MusicW - 32 - 76;
                 mProgressFill.Width = timeline ? Math.Max(5, tw * LiveUi.Clamp01(pos / dur)) : 0;
-                var tint = NowPlaying.HasTint ? new SolidColorBrush(NowPlaying.Tint) : LiveUi.Solid(0xF0, 0xFF, 0xFF, 0xFF);
+                var tint = has && NowPlaying.HasTint ? new SolidColorBrush(NowPlaying.Tint) : LiveUi.Solid(0xF0, 0xFF, 0xFF, 0xFF);
                 mProgressFill.Background = tint;
             }
             catch (Exception ex) { Program.Log(ex); }

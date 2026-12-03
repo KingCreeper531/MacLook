@@ -113,6 +113,9 @@ namespace MacLook
         private static void SyncSoon() { if (soon != null) { soon.Stop(); soon.Start(); } }
 
         /// <summary>A window just became visible again (e.g. after its opening animation): place its buttons now.</summary>
+        /// <summary>Mac buttons cover this window right now (Windows' own open/close animation stays off for it).</summary>
+        public static bool Covers(IntPtr h) { return overlays.ContainsKey(h); }
+
         public static void Poke(IntPtr h)
         {
             if (!running) return;
@@ -505,10 +508,12 @@ namespace MacLook
             IntPtr win = target, me = self;
             double sc = scale;
             var ui = Dispatcher;
+            Native.RECT at;
+            Native.GetWindowRect(win, out at);   // the measurement only counts if the window is still here
             System.Threading.ThreadPool.QueueUserWorkItem(_ =>
             {
                 double result = 0;
-                try { result = MeasureButtons(win, me, x, y, w, h, sc); }
+                try { result = MeasureButtons(win, me, x, y, w, h, sc, at); }
                 catch (Exception ex) { Program.Log(ex); }
                 ui.BeginInvoke(new Action(() =>
                 {
@@ -520,31 +525,53 @@ namespace MacLook
             });
         }
 
-        private static double MeasureButtons(IntPtr win, IntPtr me, int x, int y, int w, int h, double sc)
+        [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(Native.POINT p);
+        [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr h, uint flags);
+
+        private static bool StillAt(IntPtr win, Native.RECT at)
         {
+            Native.RECT now;
+            return Native.GetWindowRect(win, out now) && now.Left == at.Left && now.Top == at.Top && now.Right == at.Right && now.Bottom == at.Bottom;
+        }
+
+        /// <summary>Nothing else covers this point of the title bar (only the app window or our own patch).</summary>
+        private static bool Uncovered(int px, int py, IntPtr win, IntPtr me)
+        {
+            IntPtr root = GetAncestor(WindowFromPoint(new Native.POINT { X = px, Y = py }), 2 /* GA_ROOT */);
+            return root == win || root == me;
+        }
+
+        private static double MeasureButtons(IntPtr win, IntPtr me, int x, int y, int w, int h, double sc, Native.RECT at)
+        {
+            if (!StillAt(win, at)) return 0;   // moved since we were asked: try again later
             int midY = y + h / 2, right = x + w;
-            // 1. Real caption buttons: the leftmost point that still answers as one.
+            // 1. Real caption buttons: where the app's minimize button starts. Trust this only if it answers
+            // "minimize": some custom title bars report just maximize (for Snap layouts) or just close.
             int left = -1;
             for (int px = x; px < right; px += Math.Max(2, (int)(3 * sc)))
             {
                 IntPtr hit;
                 if (SendMessageTimeout(win, WM_NCHITTEST, IntPtr.Zero, new IntPtr((midY << 16) | (px & 0xFFFF)), SMTO_ABORTIFHUNG, 60, out hit) == IntPtr.Zero) return 0;
-                int code = hit.ToInt32();
-                if (code == HTMINBUTTON || code == HTMAXBUTTON || code == HTCLOSE) { left = px; break; }
+                if (hit.ToInt32() == HTMINBUTTON) { left = px; break; }
             }
             if (left >= 0) return Math.Max(0, right - left);
 
-            // 2. Drawn by the app: read the strip without our patch on it (only possible on Windows 10 2004+).
+            // 2. Drawn by the app: read the strip without our patch on it (only possible on Windows 10 2004+),
+            // and only if no other window covers it right now.
             if (!Native.CanExcludeFromCapture) return 0;
+            if (!Uncovered(x + 2, midY, win, me) || !Uncovered(right - 2, midY, win, me)) return 0;
             Pix strip;
-            try
+            lock (ScreenCapture.Gate)   // no other grab of ours may catch the patch excluded
             {
-                SetWindowDisplayAffinity(me, 0x11);   // WDA_EXCLUDEFROMCAPTURE: our patch stays on screen, just not in the picture
-                DwmFlush();
-                strip = ScreenCapture.CaptureRegion(x, y, w, h);
+                try
+                {
+                    SetWindowDisplayAffinity(me, 0x11);   // WDA_EXCLUDEFROMCAPTURE: our patch stays on screen, just not in the picture
+                    DwmFlush();
+                    strip = ScreenCapture.CaptureRegion(x, y, w, h);
+                }
+                finally { SetWindowDisplayAffinity(me, 0); }
             }
-            finally { SetWindowDisplayAffinity(me, 0); }
-            if (strip == null) return 0;
+            if (strip == null || !StillAt(win, at)) return 0;
 
             // Background = the most common colour; a column has "ink" where it clearly differs from it.
             var counts = new Dictionary<int, int>();

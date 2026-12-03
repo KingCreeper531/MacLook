@@ -62,6 +62,7 @@ namespace MacLook
                 // Emergency: put the Windows taskbar (and Windows' minimize animation) back if Mac Look was killed.
                 Taskbar.Restore();
                 try { Settings.Load(); WindowAnimator.RestoreAfterCrash(); Tiling.RestoreAfterCrash(); } catch { }
+                try { WindowAnimator.RevealLeftovers(true); } catch { }   // windows left invisible mid-animation
                 return;
             }
             if (args.Length > 1 && args[0].Equals("--make-icon", StringComparison.OrdinalIgnoreCase))
@@ -82,6 +83,7 @@ namespace MacLook
             Directory.CreateDirectory(Config.Dir);
             Settings.Load();
             Smooth.Init();
+            bool headlessArg = Array.IndexOf(args, "--selftest") >= 0;
             Log("Animations run at " + Smooth.RefreshRate + " fps");
 
             var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
@@ -122,6 +124,12 @@ namespace MacLook
             // the empty desktop there before showing anything, so the glass has something real to refract.
             new WindowInteropHelper(MenuBar).EnsureHandle();
             new WindowInteropHelper(Dock).EnsureHandle();
+            if (!headlessArg)
+            {
+                // A previous Mac Look was stopped mid-animation (killed, crashed): show any window it left invisible.
+                WindowAnimator.RevealLeftovers(true);
+                ListenForQuit(app);
+            }
             if (Settings.HideTaskbar) Taskbar.Hide(); else Taskbar.Restore();   // also undoes a hidden taskbar left by a crash
             bool demo = Array.IndexOf(args, "--demo") >= 0;
             int st = Array.IndexOf(args, "--selftest");
@@ -165,6 +173,21 @@ namespace MacLook
             app.Run();
         }
 
+        /// <summary>The uninstaller / installer asks a running Mac Look to quit properly through a named event.</summary>
+        private static void ListenForQuit(Application app)
+        {
+            try
+            {
+                var quit = new EventWaitHandle(false, EventResetMode.AutoReset, InstallInfo.QuitEventName);
+                var t = new Thread(() =>
+                {
+                    try { quit.WaitOne(); app.Dispatcher.BeginInvoke(new Action(Quit)); } catch { }
+                }) { IsBackground = true, Name = "Quit listener" };
+                t.Start();
+            }
+            catch (Exception ex) { Log(ex); }
+        }
+
         /// <summary>Started from Windows' Installed apps (or MacLook.exe --uninstall).</summary>
         private static void Uninstall(bool quiet)
         {
@@ -177,6 +200,7 @@ namespace MacLook
             // Stopped, not quit: put back what a running Mac Look changes for the session.
             Try(WindowAnimator.RestoreAfterCrash);
             Try(Tiling.RestoreAfterCrash);
+            Try(() => WindowAnimator.RevealLeftovers(true));
             Try(Taskbar.Restore);
             InstallInfo.Unregister(wipe, Config.Dir);
             if (!quiet) MessageBox.Show("Mac Look has been removed.", "Uninstall Mac Look", MessageBoxButton.OK, MessageBoxImage.Information);
@@ -186,6 +210,7 @@ namespace MacLook
         public static void SetFullscreen(bool fs)
         {
             IsFullscreen = fs;
+            Try(() => MiniPlayer.SetFullscreen(fs));   // the floating mini player stays out of games too
             if (!started || recapturing) return;   // RecaptureDesktop checks IsFullscreen when it finishes
             if (fs) { MenuBar.Hide(); Dock.Hide(); }
             else if (recapturePending) { recapturePending = false; RecaptureDesktop(); }

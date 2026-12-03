@@ -1,6 +1,9 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -29,29 +32,42 @@ namespace MacLook
         private const int BusyMs = 650;               // ignore activations we cause ourselves for this long
         private const int EdgePollMs = 60, HideDelayMs = 450;
         private const int CascadeMs = 45;             // windows tucked together leave one after another
-        private const int ComeBackGraceMs = 1500;     // a tucked window still showing after this was restored by someone else
+        private const int ComeBackGraceMs = 1500;     // a tucked window still showing after this was restored by someone else ...
+        private const int SlowAppGraceMs = 8000;      // ... unless it never got round to minimizing: a busy app gets this long
+        private const int TrayHideMs = 3000;          // hidden this soon after we minimized it: the app went to the tray because of us
         private const double WindowRadius = 8;        // Windows 11 window corners (DIPs)
+        private const uint SWP_NOSIZE = 1, SWP_NOMOVE = 2, SWP_NOACTIVATE = 0x10, SWP_NOOWNERZORDER = 0x200, SWP_ASYNCWINDOWPOS = 0x4000;
+
+        [DllImport("user32.dll")] internal static extern bool IsHungAppWindow(IntPtr h);
 
         internal class Tucked
         {
             public IntPtr H;
             public AppWindow W;
             public BitmapSource Shot, Icon;
-            public Rect Frame;           // physical pixels, where it was (and comes back to)
+            public Rect Frame;           // Mac Look's own (system-DPI) pixels, where it was (and comes back to)
             public double Aspect = 1.5;
             public bool Pending;         // its snapshot is still flying into the strip
+            public bool MinimizeSent;    // we posted SW_MINIMIZE: it's ours to give back, even if the app hasn't got to it yet
+            public bool SeenIconic;      // it has really been minimized at least once since
+            public bool HiddenByUs;      // the app hid itself (to the tray) when we minimized it
             public DateTime Since;
         }
 
         private static readonly List<Tucked> tucked = new List<Tucked>();   // most recent first
-        private static IntPtr stage;
+        private static IntPtr stage;     // the stage window that was active last (any screen)
+        private static readonly Dictionary<IntPtr, IntPtr> stages = new Dictionary<IntPtr, IntPtr>();   // monitor -> its stage window
         private static readonly List<IntPtr> companions = new List<IntPtr>();   // other windows of the stage app, sharing the stage
+        private static readonly HashSet<IntPtr> hidesToTray = new HashSet<IntPtr>();   // never tucked again (see Prune)
         private static bool running, checkQueued;
         private static Native.WinEventDelegate proc;
         private static IntPtr fgHook, minHook;
         private static StripWindow strip;
         private static DispatcherTimer edgeTimer;
         private static DateTime busyUntil = DateTime.MinValue, leftAt = DateTime.MinValue;
+        private static Dispatcher ui;    // the thread that owns the hooks, the timer and the strip
+        private static readonly string TuckedFile = Path.Combine(Config.Dir, "stage-tucked.txt");
+        private static string savedList;   // what TuckedFile holds now (null = unknown)
 
         public static bool IsRunning { get { return running; } }
 
@@ -67,8 +83,12 @@ namespace MacLook
         public static void Start()
         {
             if (running || !Settings.StageManager) return;
+            // A crash (or a kill) last time may have left windows tucked away: give them back first. Such
+            // windows are still minimized below, so they aren't tucked again straight away.
+            RestoreAfterCrash();
             try
             {
+                ui = Dispatcher.CurrentDispatcher;
                 running = true;
                 proc = OnEvent;
                 fgHook = Native.SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, IntPtr.Zero, proc, 0, 0, WINEVENT_SKIPOWNPROCESS);
@@ -86,12 +106,16 @@ namespace MacLook
                 IntPtr fg = Native.GetForegroundWindow();
                 IntPtr root = fg == IntPtr.Zero ? IntPtr.Zero : Native.GetAncestor(fg, Native.GA_ROOTOWNER);
                 stage = IntPtr.Zero;
+                stages.Clear();
                 foreach (var w in wins) if ((w.Hwnd == fg || w.Hwnd == root) && Eligible(w.Hwnd)) { stage = w.Hwnd; break; }
                 if (stage == IntPtr.Zero) foreach (var w in wins) if (Eligible(w.Hwnd)) { stage = w.Hwnd; break; }
+                IntPtr mon = stage == IntPtr.Zero ? IntPtr.Zero : MonitorOf(stage);
+                if (stage != IntPtr.Zero) stages[mon] = stage;
                 int n = 0;
                 foreach (var w in wins)
                 {
                     if (w.Hwnd == stage || !Eligible(w.Hwnd)) continue;
+                    if (MonitorOf(w.Hwnd) != mon) continue;   // windows on other screens stay where they are
                     // Animated ones go after the strip below is laid out, so each lands on its final slot.
                     Tuck(w, tucked.Count, n < MaxShown, n < MaxShown ? 10 + n * CascadeMs : 0);
                     n++;
@@ -105,12 +129,41 @@ namespace MacLook
         public static void Stop()
         {
             if (!running) return;
-            var list = Shutdown();
-            stage = IntPtr.Zero;
-            companions.Clear();
+            var list = TakeAll();
+            // Windows first, then our own clean-up (which may fail, or be skipped off the UI thread).
             // Oldest first, so the most recent ends up on top. Async: a hung app can't hold up quitting.
             for (int i = list.Count - 1; i >= 0; i--)
-                if (Native.IsWindow(list[i].H) && Native.IsIconic(list[i].H)) Native.ShowWindowAsync(list[i].H, Native.SW_RESTORE);
+            {
+                try { GiveBack(list[i]); } catch (Exception ex) { Program.Log(ex); }
+            }
+            DeleteList();
+            Teardown();
+        }
+
+        /// <summary>
+        /// Puts a tucked window back as it was (async, so a hung app can't block us): restored if it's minimized
+        /// or our minimize is still queued behind a busy app, shown if it hid itself in the tray because of us.
+        /// A window someone else already brought back is left alone.
+        /// </summary>
+        private static void GiveBack(Tucked t)
+        {
+            IntPtr h = t.H;
+            if (!Native.IsWindow(h)) return;
+            // SW_RESTORE also shows a window that hid itself while minimized.
+            if (Native.IsIconic(h)) { Native.ShowWindowAsync(h, Native.SW_RESTORE); return; }
+            if (!Native.IsWindowVisible(h)) { if (t.HiddenByUs) Native.ShowWindowAsync(h, Native.SW_SHOW); return; }
+            // Our minimize hasn't happened yet: queue the way back behind it. SW_RESTORE would un-maximize a
+            // maximized window, so that one gets SW_MAXIMIZE. Once seen minimized and back, it's someone else's doing.
+            if (t.MinimizeSent && !t.SeenIconic)
+                Native.ShowWindowAsync(h, Native.IsZoomed(h) ? Native.SW_MAXIMIZE : Native.SW_RESTORE);
+        }
+
+        private static bool NeedsGiveBack(Tucked t)
+        {
+            if (!Native.IsWindow(t.H)) return false;
+            if (Native.IsIconic(t.H)) return true;
+            if (!Native.IsWindowVisible(t.H)) return t.HiddenByUs;
+            return t.MinimizeSent && !t.SeenIconic;
         }
 
         /// <summary>Turned off from Control Center: the snapshots fly back out into their windows.</summary>
@@ -125,38 +178,132 @@ namespace MacLook
                     Rect r; double a;
                     if (strip.TakeCard(t, out r, out a)) { rects[t] = r; angles[t] = a; }
                 }
-            var list = Shutdown();
             IntPtr keep = stage;
-            stage = IntPtr.Zero;
-            companions.Clear();
+            var list = TakeAll();
+            Teardown();
             for (int i = list.Count - 1; i >= 0; i--)
             {
                 var t = list[i];
-                if (!Native.IsWindow(t.H) || !Native.IsIconic(t.H)) continue;
-                IntPtr h = t.H;
-                Rect from;
-                if (Settings.AnimateWindows && t.Shot != null && rects.TryGetValue(t, out from))
-                    new Flight(t.Shot, from, t.Frame, angles[t], 0, StripWindow.CardRadius, WindowRadius, null,
-                        () => Native.ShowWindowAsync(h, Native.SW_RESTORE), true).Run();
-                else Native.ShowWindowAsync(h, Native.SW_RESTORE);
+                try
+                {
+                    if (!NeedsGiveBack(t)) continue;
+                    Rect from;
+                    if (Settings.AnimateWindows && t.Shot != null && rects.TryGetValue(t, out from))
+                    {
+                        var me = t;
+                        new Flight(t.Shot, from, t.Frame, angles[t], 0, StripWindow.CardRadius, WindowRadius, null, () => GiveBack(me), true).Run();
+                    }
+                    else GiveBack(t);
+                }
+                catch (Exception ex) { Program.Log(ex); }
             }
+            // The list on disk stays until the flights have landed (and given their windows back).
+            Launcher.Later(Flight.Duration + 400, () => { try { if (!running) DeleteList(); } catch (Exception ex) { Program.Log(ex); } });
             // Restoring activates each window in turn: give the stage window its focus back afterwards.
             if (keep != IntPtr.Zero)
-                Launcher.Later(Flight.Duration + 150, () => { if (!running && Native.IsWindow(keep) && !Native.IsIconic(keep)) Native.ActivateWindow(keep); });
+                Launcher.Later(Flight.Duration + 150, () =>
+                {
+                    try { if (!running && Native.IsWindow(keep) && !Native.IsIconic(keep)) Activate(keep); }
+                    catch (Exception ex) { Program.Log(ex); }
+                });
         }
 
-        private static List<Tucked> Shutdown()
+        /// <summary>Stops reacting at once and hands over the tucked list (Stage Manager is off from here on).</summary>
+        private static List<Tucked> TakeAll()
         {
             running = false;
-            if (fgHook != IntPtr.Zero) Native.UnhookWinEvent(fgHook);
-            if (minHook != IntPtr.Zero) Native.UnhookWinEvent(minHook);
-            fgHook = minHook = IntPtr.Zero;
-            if (edgeTimer != null) edgeTimer.Stop();
-            edgeTimer = null;
             var list = tucked.ToList();
             tucked.Clear();
-            if (strip != null) { try { strip.Close(); } catch (Exception ex) { Program.Log(ex); } strip = null; }
+            stage = IntPtr.Zero;
+            stages.Clear();
+            companions.Clear();
             return list;
+        }
+
+        /// <summary>
+        /// Unhooks and closes the strip. These belong to the UI thread: a crash clean-up on another thread
+        /// skips them (they'd only throw, and the process is going anyway).
+        /// </summary>
+        private static void Teardown()
+        {
+            if (ui != null && !ui.CheckAccess()) return;
+            try
+            {
+                if (fgHook != IntPtr.Zero) Native.UnhookWinEvent(fgHook);
+                if (minHook != IntPtr.Zero) Native.UnhookWinEvent(minHook);
+            }
+            catch (Exception ex) { Program.Log(ex); }
+            fgHook = minHook = IntPtr.Zero;
+            try { if (edgeTimer != null) edgeTimer.Stop(); } catch (Exception ex) { Program.Log(ex); }
+            edgeTimer = null;
+            if (strip != null) { try { strip.Close(); } catch (Exception ex) { Program.Log(ex); } strip = null; }
+        }
+
+        // ------------------------------------------------------------------ crash safety
+        /// <summary>
+        /// Tucked windows are only minimized, but if Mac Look dies they'd stay that way: the ones we minimized
+        /// are listed on disk ("handle pid [hidden]" per line) for --restore, --uninstall and the next start.
+        /// Written before the minimize is sent, and only when the list changes.
+        /// </summary>
+        private static void SaveList()
+        {
+            var sb = new StringBuilder();
+            foreach (var t in tucked)
+            {
+                if (!t.MinimizeSent) continue;
+                uint pid;
+                Native.GetWindowThreadProcessId(t.H, out pid);
+                sb.Append(t.H.ToInt64()).Append(' ').Append(pid);
+                if (t.HiddenByUs) sb.Append(" hidden");
+                sb.Append("\r\n");
+            }
+            string text = sb.ToString();
+            if (text == savedList) return;
+            try
+            {
+                if (text.Length == 0) { if (File.Exists(TuckedFile)) File.Delete(TuckedFile); }
+                else { Directory.CreateDirectory(Config.Dir); File.WriteAllText(TuckedFile, text); }
+                savedList = text;
+            }
+            catch (Exception ex) { Program.Log(ex); }
+        }
+
+        private static void DeleteList()
+        {
+            try { if (File.Exists(TuckedFile)) File.Delete(TuckedFile); savedList = ""; }
+            catch (Exception ex) { Program.Log(ex); savedList = null; }
+        }
+
+        /// <summary>
+        /// For MacLook.exe --restore / --uninstall (and the next start) after a crash: brings back the windows
+        /// Stage Manager had tucked away, then forgets the list. Needs no UI; bad lines are skipped. A handle is
+        /// only used if it still belongs to the same process, so a reused handle can't restore a stranger.
+        /// </summary>
+        public static void RestoreAfterCrash()
+        {
+            string[] lines;
+            try
+            {
+                if (!File.Exists(TuckedFile)) return;
+                lines = File.ReadAllLines(TuckedFile);
+            }
+            catch (Exception ex) { Program.Log(ex); return; }
+            foreach (var line in lines)
+            {
+                try
+                {
+                    var parts = line.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+                    long hv;
+                    uint pid, owner;
+                    if (parts.Length < 2 || !long.TryParse(parts[0], out hv) || !uint.TryParse(parts[1], out pid) || hv == 0) continue;
+                    IntPtr h = new IntPtr(hv);
+                    if (!Native.IsWindow(h) || Native.GetWindowThreadProcessId(h, out owner) == 0 || owner != pid) continue;
+                    if (Native.IsIconic(h)) Native.ShowWindowAsync(h, Native.SW_RESTORE);   // also shows it if it hid itself
+                    else if (parts.Length > 2 && parts[2] == "hidden" && !Native.IsWindowVisible(h)) Native.ShowWindowAsync(h, Native.SW_SHOW);
+                }
+                catch (Exception ex) { Program.Log(ex); }
+            }
+            DeleteList();
         }
 
         private static Tucked Find(IntPtr h)
@@ -170,13 +317,45 @@ namespace MacLook
         {
             if (h == IntPtr.Zero || !Native.IsWindow(h) || !Native.IsWindowVisible(h) || Native.IsIconic(h)) return false;
             if (WindowTracker.IsOwn(h) || Native.IsCloaked(h)) return false;
-            if (!Native.IsZoomed(h))
-            {
-                var r = Native.FrameRect(h);
-                var b = System.Windows.Forms.Screen.FromHandle(h).Bounds;
-                if (r.Left <= b.Left && r.Top <= b.Top && r.Right >= b.Right && r.Bottom >= b.Bottom) return false;
-            }
+            if (!Native.IsZoomed(h) && CoversScreen(h)) return false;
             return true;
+        }
+
+        /// <summary>
+        /// Fullscreen (a game, a video)? DWM's frame is in real pixels, so the monitor is read in real pixels too
+        /// (see DpiSpace); older Windows: both in our own pixels, the frame only used if its insets look sane.
+        /// </summary>
+        private static bool CoversScreen(IntPtr h)
+        {
+            IntPtr mon = MonitorOf(h);
+            Native.RECT r, b, w;
+            IntPtr old = DpiSpace.Enter();
+            try
+            {
+                if (old != IntPtr.Zero) r = Native.FrameRect(h);
+                else { Native.RECT wr; if (!DpiSpace.VisibleFrame(h, out wr, out r)) return false; }
+                if (!DpiSpace.Monitor(mon, out b, out w)) return false;
+            }
+            finally { DpiSpace.Leave(old); }
+            return r.Left <= b.Left && r.Top <= b.Top && r.Right >= b.Right && r.Bottom >= b.Bottom;
+        }
+
+        private static IntPtr MonitorOf(IntPtr h)
+        {
+            return DpiSpace.MonitorFromWindow(h, DpiSpace.MONITOR_DEFAULTTONEAREST);
+        }
+
+        private static IntPtr StageOn(IntPtr mon)
+        {
+            IntPtr s;
+            return stages.TryGetValue(mon, out s) ? s : IntPtr.Zero;
+        }
+
+        /// <summary>A stage window was minimized or went away: its screen has an empty stage now.</summary>
+        private static void ForgetStage(IntPtr h)
+        {
+            if (stage == h) stage = IntPtr.Zero;
+            foreach (var kv in stages.ToList()) if (kv.Value == h) stages.Remove(kv.Key);
         }
 
         // ------------------------------------------------------------------ events
@@ -190,7 +369,9 @@ namespace MacLook
                 else if (ev == EVENT_SYSTEM_MINIMIZESTART)
                 {
                     // The user minimized the stage window into the Dock: the stage is empty now.
-                    if (hwnd == stage && Find(hwnd) == null) stage = IntPtr.Zero;
+                    var m = Find(hwnd);
+                    if (m == null) ForgetStage(hwnd);
+                    else m.SeenIconic = true;
                     companions.Remove(hwnd);
                 }
                 else if (ev == EVENT_SYSTEM_MINIMIZEEND)
@@ -201,6 +382,7 @@ namespace MacLook
                     {
                         tucked.Remove(t);
                         if (strip != null) strip.Layout();
+                        SaveList();
                         QueueCheck(FgSettleMs);
                     }
                 }
@@ -233,13 +415,16 @@ namespace MacLook
                 foreach (var x in wins) if (x.Hwnd == fg || x.Hwnd == root) { w = x; break; }
                 if (w == null || !Eligible(w.Hwnd)) return;   // the desktop, a tool window, a game...
                 var back = Find(w.Hwnd);
-                if (back != null) tucked.Remove(back);   // it came back by itself (Alt+Tab, Dock, taskbar)
+                if (back != null) { tucked.Remove(back); SaveList(); }   // it came back by itself (Alt+Tab, Dock, taskbar)
 
-                IntPtr old = stage;
+                // Each screen has its own stage: only what shares the new stage window's screen makes way for it.
+                IntPtr mon = MonitorOf(w.Hwnd);
+                IntPtr old = StageOn(mon);
                 stage = w.Hwnd;
+                stages[mon] = w.Hwnd;
                 companions.Remove(w.Hwnd);
                 AppWindow ow = null;
-                if (old != IntPtr.Zero && old != stage && Eligible(old))
+                if (old != IntPtr.Zero && old != stage && Eligible(old) && MonitorOf(old) == mon)
                 {
                     foreach (var x in wins) if (x.Hwnd == old) { ow = x; break; }
                     if (ow == null) ow = WindowTracker.Describe(old);
@@ -251,25 +436,35 @@ namespace MacLook
                     return;
                 }
                 // A different app: the whole stage set goes to the strip, the window that was active ending up on top.
-                foreach (var c in companions.ToList())
-                {
-                    if (!Eligible(c)) continue;
-                    var cw = WindowTracker.Describe(c);
-                    if (cw != null) Tuck(cw, 0, true, 0);
-                }
-                companions.Clear();
+                TuckCompanions(mon, IntPtr.Zero);
                 if (ow != null) Tuck(ow, 0, true, 0);
                 if (strip != null) strip.Layout();
             }
             catch (Exception ex) { Program.Log(ex); }
         }
 
+        /// <summary>The stage set's other windows on screen mon go to the strip (those on other screens stay).</summary>
+        private static void TuckCompanions(IntPtr mon, IntPtr except)
+        {
+            foreach (var c in companions.ToList())
+            {
+                if (c != except && Native.IsWindow(c) && MonitorOf(c) != mon) continue;
+                companions.Remove(c);
+                if (c == except || !Eligible(c)) continue;
+                var cw = WindowTracker.Describe(c);
+                if (cw != null) Tuck(cw, 0, true, 0);
+            }
+        }
+
         // ------------------------------------------------------------------ tuck / bring back
         private static void Tuck(AppWindow w, int index, bool animate, int delayMs)
         {
             if (Find(w.Hwnd) != null) return;
-            var fr = Native.FrameRect(w.Hwnd);
-            var t = new Tucked { H = w.Hwnd, W = w, Frame = new Rect(fr.Left, fr.Top, Math.Max(1, fr.Right - fr.Left), Math.Max(1, fr.Bottom - fr.Top)), Since = DateTime.Now };
+            if (hidesToTray.Contains(w.Hwnd)) return;   // it vanished into the tray last time: leave it be
+            // In our own pixels, like the flights that use it (DWM's frame alone is in real pixels).
+            var frame = DpiSpace.AppFrame(w.Hwnd);
+            if (frame.IsEmpty) frame = new Rect(0, 0, 1, 1);
+            var t = new Tucked { H = w.Hwnd, W = w, Frame = frame, Since = DateTime.Now };
             t.Aspect = AspectOf(t.Frame);
             t.Pending = animate && Settings.AnimateWindows;
             try { t.Icon = IconStyler.Get(w.ShellTarget, 64); } catch (Exception ex) { Program.Log(ex); }
@@ -292,7 +487,8 @@ namespace MacLook
                 if (!Native.IsWindow(h)) { tucked.Remove(t); strip.Layout(); return; }
                 if (Native.IsIconic(h)) { t.Pending = false; strip.Layout(); return; }
                 bool shown = tucked.IndexOf(t) < MaxShown;
-                if (shown)
+                // PrintWindow waits for the app to draw: a hung one gets its icon card instead.
+                if (shown && !IsHungAppWindow(h))
                 {
                     // The snapshot is taken right before the window goes, so the strip shows it as it was.
                     Rect frame;
@@ -302,27 +498,59 @@ namespace MacLook
                 t.Since = DateTime.Now;
                 t.Pending = animate && shown && t.Shot != null && Settings.AnimateWindows;
                 strip.Layout();
-                if (!t.Pending) { strip.Reveal(t); Minimize(h); return; }
+                if (!t.Pending) { strip.Reveal(t); Minimize(t); return; }
 
                 strip.SlideIn();
                 var to = strip.SlotRectPx(t);
                 new Flight(t.Shot, t.Frame, to, 0, StripWindow.Angle, WindowRadius, StripWindow.CardRadius,
-                    () => Minimize(h),                                             // once the snapshot covers it
+                    () => Minimize(t),                                             // once the snapshot covers it
                     () => { t.Pending = false; if (strip != null) strip.Reveal(t); }, false).Run();
             }
             catch (Exception ex)
             {
                 Program.Log(ex);
                 t.Pending = false;
-                try { Minimize(t.H); } catch { }
+                try { Minimize(t); } catch { }
             }
         }
 
-        private static void Minimize(IntPtr h)
+        /// <summary>
+        /// Minimizes a tucked window. A no-op once Stage Manager is off or the window is no longer tucked: a
+        /// flight closed during shutdown still runs its "shown" step, and must not hide a window nobody will
+        /// give back.
+        /// </summary>
+        private static void Minimize(Tucked t)
         {
+            if (!running || !tucked.Contains(t)) return;
+            IntPtr h = t.H;
             if (!Native.IsWindow(h) || Native.IsIconic(h)) return;
+            t.MinimizeSent = true;
+            SaveList();   // on disk before the window goes, so a crash can't strand it
             WindowAnimator.SkipNextMinimize(h);   // our own animation replaces the genie
             Native.ShowWindowAsync(h, Native.SW_MINIMIZE);
+        }
+
+        /// <summary>
+        /// Brings a window forward without waiting for its thread (Native.ActivateWindow restores with a
+        /// synchronous ShowWindow, which a hung app would turn into a frozen Mac Look). Also shows a window that
+        /// hid itself in the tray when we minimized it.
+        /// </summary>
+        private static void Activate(IntPtr h)
+        {
+            if (h == IntPtr.Zero || !Native.IsWindow(h)) return;
+            if (Native.IsIconic(h)) Native.ShowWindowAsync(h, Native.SW_RESTORE);
+            else if (!Native.IsWindowVisible(h)) Native.ShowWindowAsync(h, Native.SW_SHOW);
+            if (!Native.SetForegroundWindow(h) && !IsHungAppWindow(h))
+            {
+                // Foreground lock fallback, as in Native.ActivateWindow (the mask key keeps Alt from opening a menu).
+                Native.keybd_event(Native.VK_ALT, 0, 0, UIntPtr.Zero);
+                Native.keybd_event(Native.VK_MASK, 0, 0, UIntPtr.Zero);
+                Native.keybd_event(Native.VK_MASK, 0, Native.KEYEVENTF_KEYUP, UIntPtr.Zero);
+                Native.keybd_event(Native.VK_ALT, 0, Native.KEYEVENTF_KEYUP, UIntPtr.Zero);
+                Native.SetForegroundWindow(h);
+            }
+            // To the top with a posted move instead of BringWindowToTop, which waits for the app.
+            Native.SetWindowPos(h, IntPtr.Zero, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS);
         }
 
         /// <summary>A snapshot in the strip was clicked: its window takes the stage, the current one is tucked.</summary>
@@ -335,26 +563,24 @@ namespace MacLook
                 Rect from; double angle;
                 bool hadCard = strip.TakeCard(t, out from, out angle);
                 tucked.Remove(t);
-                IntPtr old = stage;
+                SaveList();
+                // It returns to its own screen, and only that screen's stage set makes way.
+                IntPtr mon = MonitorOf(t.H);
+                IntPtr old = StageOn(mon);
                 stage = t.H;
-                foreach (var c in companions.ToList())
-                {
-                    if (c == t.H || !Eligible(c)) continue;
-                    var cw = WindowTracker.Describe(c);
-                    if (cw != null) Tuck(cw, 0, true, 0);
-                }
-                companions.Clear();
-                if (old != IntPtr.Zero && old != t.H && Eligible(old))
+                stages[mon] = t.H;
+                TuckCompanions(mon, t.H);
+                if (old != IntPtr.Zero && old != t.H && Eligible(old) && MonitorOf(old) == mon)
                 {
                     var ow = WindowTracker.Describe(old);
                     if (ow != null) Tuck(ow, 0, true, 0);
                 }
                 strip.Layout();
-                if (!Native.IsWindow(t.H)) { stage = IntPtr.Zero; return; }
+                if (!Native.IsWindow(t.H)) { ForgetStage(t.H); return; }
                 IntPtr h = t.H;
                 if (hadCard && t.Shot != null && Settings.AnimateWindows)
-                    new Flight(t.Shot, from, t.Frame, angle, 0, StripWindow.CardRadius, WindowRadius, null, () => Native.ActivateWindow(h), true).Run();
-                else Native.ActivateWindow(h);
+                    new Flight(t.Shot, from, t.Frame, angle, 0, StripWindow.CardRadius, WindowRadius, null, () => Activate(h), true).Run();
+                else Activate(h);
             }
             catch (Exception ex) { Program.Log(ex); }
         }
@@ -366,6 +592,7 @@ namespace MacLook
             {
                 if (!running || strip == null) return;
                 Prune();
+                SaveList();   // catches every change to the tucked set (cheap when nothing changed)
                 if (Program.IsFullscreen) { if (strip.IsVisible) strip.Hide(); return; }
                 if (!strip.IsVisible) strip.Show();
                 strip.Place();
@@ -375,16 +602,20 @@ namespace MacLook
                 if (!Native.GetCursorPos(out p)) return;
                 var area = strip.CardsAreaPx;
                 bool covered = false;
-                if (stage != IntPtr.Zero && Native.IsWindowVisible(stage) && !Native.IsIconic(stage))
+                foreach (var s in stages.Values.Concat(new[] { stage }).Distinct())
                 {
-                    var fr = Native.FrameRect(stage);
-                    covered = fr.Left < area.Right && fr.Right > area.Left && fr.Top < area.Bottom && fr.Bottom > area.Top;
+                    if (s == IntPtr.Zero || !Native.IsWindowVisible(s) || Native.IsIconic(s)) continue;
+                    // In our own pixels, like the strip (DWM's frame alone is in real pixels).
+                    var fr = DpiSpace.AppFrame(s);
+                    if (!fr.IsEmpty && fr.Left < area.Right && fr.Right > area.Left && fr.Top < area.Bottom && fr.Bottom > area.Top) { covered = true; break; }
                 }
-                if (!covered) { leftAt = DateTime.MinValue; strip.SlideIn(); return; }
+                // With another screen beyond the primary's left edge the pointer just crosses over there: there
+                // is no edge to reveal the strip with, so it never slides away.
+                if (!covered || ScreenLeftOf(area)) { leftAt = DateTime.MinValue; strip.SlideIn(); return; }
                 if (!strip.Shown)
                 {
                     var b = System.Windows.Forms.Screen.PrimaryScreen.Bounds;
-                    if (p.X <= b.Left + 1 && p.Y >= area.Top && p.Y <= area.Bottom) { leftAt = DateTime.MinValue; strip.SlideIn(); }
+                    if (p.X >= b.Left && p.X <= b.Left + 1 && p.Y >= area.Top && p.Y <= area.Bottom) { leftAt = DateTime.MinValue; strip.SlideIn(); }
                     return;
                 }
                 bool over = p.X >= area.Left - 4 && p.X < area.Right + 12 && p.Y >= area.Top && p.Y <= area.Bottom;
@@ -395,15 +626,61 @@ namespace MacLook
             catch (Exception ex) { Program.Log(ex); }
         }
 
+        /// <summary>Does a screen lie beyond the primary screen's left edge, alongside the strip's cards?</summary>
+        private static bool ScreenLeftOf(Rect area)
+        {
+            var pb = System.Windows.Forms.Screen.PrimaryScreen.Bounds;
+            foreach (var s in System.Windows.Forms.Screen.AllScreens)
+            {
+                var b = s.Bounds;
+                if (s.Primary || b.Left >= pb.Left) continue;
+                if (b.Top < area.Bottom && b.Bottom > area.Top) return true;
+            }
+            return false;
+        }
+
         /// <summary>Forget windows that closed, or that came back without telling us.</summary>
         private static void Prune()
         {
+            foreach (var kv in stages.ToList())
+                if (!Native.IsWindow(kv.Value) || !Native.IsWindowVisible(kv.Value)) stages.Remove(kv.Key);
             if (stage != IntPtr.Zero && (!Native.IsWindow(stage) || !Native.IsWindowVisible(stage))) stage = IntPtr.Zero;
             companions.RemoveAll(c => !Native.IsWindow(c) || !Native.IsWindowVisible(c) || Native.IsIconic(c));
+            hidesToTray.RemoveWhere(h => !Native.IsWindow(h));
             var now = DateTime.Now;
-            int removed = tucked.RemoveAll(t => !Native.IsWindow(t.H) || !Native.IsWindowVisible(t.H) ||
-                (!t.Pending && !Native.IsIconic(t.H) && (now - t.Since).TotalMilliseconds > ComeBackGraceMs));
+            int removed = tucked.RemoveAll(t => Forget(t, now));
             if (removed > 0) strip.Layout();
+        }
+
+        /// <summary>Should a tucked window be dropped from the strip (Prune)?</summary>
+        private static bool Forget(Tucked t, DateTime now)
+        {
+            IntPtr h = t.H;
+            if (!Native.IsWindow(h)) return true;
+            bool iconic = Native.IsIconic(h), visible = Native.IsWindowVisible(h);
+            if (iconic) t.SeenIconic = true;
+            double age = (now - t.Since).TotalMilliseconds;
+            if (!visible)
+            {
+                // Some apps hide in the tray when minimized. If it went right after our minimize, it's ours to
+                // give back: its card stays (a click, or turning Stage Manager off, shows it again), and it is
+                // never tucked again. Hidden otherwise (closed to the tray by the user): not ours any more.
+                if (t.HiddenByUs) return false;
+                if (t.MinimizeSent && age < TrayHideMs)
+                {
+                    t.HiddenByUs = true;
+                    hidesToTray.Add(h);
+                    return false;
+                }
+                return true;
+            }
+            t.HiddenByUs = false;   // visible again: back to the usual rules
+            if (iconic || t.Pending || age <= ComeBackGraceMs) return false;
+            // Minimized and back again, or never minimized by us: it came back without telling us.
+            if (t.SeenIconic || !t.MinimizeSent) return true;
+            // Our minimize is still queued behind a busy or hung app: keep it (Stop then gives it back), so it
+            // can't minimize later with nobody left to restore it. A responsive app has long had its chance.
+            return !IsHungAppWindow(h) && age > SlowAppGraceMs;
         }
 
         // ------------------------------------------------------------------ 3D snapshot
@@ -925,8 +1202,30 @@ namespace MacLook
         {
             frame = Rect.Empty;
             if (h == IntPtr.Zero || !Native.IsWindow(h)) return null;
-            Native.RECT wr, fr = Native.FrameRect(h);
-            if (!Native.GetWindowRect(h, out wr)) return null;
+            // PrintWindow waits for the app to draw: a hung one would freeze Mac Look.
+            if (StageManager.IsHungAppWindow(h)) return null;
+            // PrintWindow draws the window at its real size, and DWM's frame is in real pixels: size and crop the
+            // picture in real pixels (see DpiSpace). ws is the same window in our own pixels, for the result.
+            Native.RECT ws, wr, fr;
+            if (!Native.GetWindowRect(h, out ws)) return null;
+            IntPtr old = DpiSpace.Enter();
+            if (old != IntPtr.Zero)
+            {
+                try
+                {
+                    if (!Native.GetWindowRect(h, out wr)) return null;
+                    fr = Native.FrameRect(h);
+                }
+                finally { DpiSpace.Leave(old); }
+            }
+            else
+            {
+                // Older Windows: the numbers only agree if the window's screen has our scale (sane insets);
+                // otherwise the picture would come out cut off, so the icon card is used instead.
+                if (!Native.GetWindowRect(h, out wr)) return null;
+                fr = Native.FrameRect(h);
+                if (!DpiSpace.SaneInsets(wr, fr)) return null;
+            }
             int w = wr.Right - wr.Left, hh = wr.Bottom - wr.Top;
             if (w < 40 || hh < 40 || w > 8000 || hh > 8000) return null;
 
@@ -955,7 +1254,9 @@ namespace MacLook
                     src = new WriteableBitmap(new TransformedBitmap(src, new ScaleTransform(k, k)));
                 }
                 src.Freeze();
-                frame = new Rect(wr.Left + cx, wr.Top + cy, cw, ch);
+                // Where the picture is on screen, in our own pixels (the space the flights are placed in).
+                var crop = new Native.RECT { Left = wr.Left + cx, Top = wr.Top + cy, Right = wr.Left + cx + cw, Bottom = wr.Top + cy + ch };
+                frame = DpiSpace.MapFrame(ws, wr, crop);
                 return src;
             }
         }

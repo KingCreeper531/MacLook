@@ -13,6 +13,7 @@ namespace MacLook
     internal static class MiniPlayer
     {
         private static MiniPlayerWindow win;
+        private static bool hiddenForFullscreen;   // it was open when a game went fullscreen: bring it back after
 
         /// <summary>Shows the mini player, or hides it if it is already showing.</summary>
         public static void Toggle()
@@ -21,8 +22,45 @@ namespace MacLook
             {
                 NowPlaying.Start();
                 if (win == null) win = new MiniPlayerWindow();
+                hiddenForFullscreen = false;   // the user decided; don't undo it when fullscreen ends
                 if (win.IsVisible && !win.Hiding) win.HideAnimated();
-                else win.ShowAnimated();
+                else win.ShowAnimated(true);
+            }
+            catch (Exception ex) { Program.Log(ex); }
+        }
+
+        /// <summary>Shows the mini player, or brings it to the front if it is already open (never closes it).</summary>
+        public static void Show()
+        {
+            try
+            {
+                NowPlaying.Start();
+                if (win == null) win = new MiniPlayerWindow();
+                hiddenForFullscreen = false;
+                if (win.IsVisible && !win.Hiding) win.BringToFront();
+                else win.ShowAnimated(true);
+            }
+            catch (Exception ex) { Program.Log(ex); }
+        }
+
+        /// <summary>
+        /// A game or video went fullscreen (true) or left it (false). The mini player sits on top of everything,
+        /// so it steps aside meanwhile and comes back afterwards if it was open. Safe to call repeatedly.
+        /// </summary>
+        public static void SetFullscreen(bool fs)
+        {
+            try
+            {
+                if (win == null) return;
+                if (fs)
+                {
+                    if (win.IsVisible && !win.Hiding) { hiddenForFullscreen = true; win.HideNow(); }
+                }
+                else if (hiddenForFullscreen)
+                {
+                    hiddenForFullscreen = false;
+                    if (!win.IsVisible) win.ShowAnimated(false);   // without taking focus from what the user is doing
+                }
             }
             catch (Exception ex) { Program.Log(ex); }
         }
@@ -188,7 +226,8 @@ namespace MacLook
             var row = new Grid { Width = W - Side * 2, Height = 52 };
             for (int i = 0; i < 5; i++) row.ColumnDefinitions.Add(new ColumnDefinition());
             shuffleGlyph = LiveUi.Glyph(LiveUi.GShuffle, 14, dim);
-            shuffleBtn = LiveUi.RoundButton(shuffleGlyph, 34, clear, hover, () => { NowPlaying.ToggleShuffle(); Refresh(); });
+            // Without SMTC there's nothing to shuffle or repeat (and its types must not be touched).
+            shuffleBtn = LiveUi.RoundButton(shuffleGlyph, 34, clear, hover, () => { if (NowPlaying.Available) NowPlaying.ToggleShuffle(); Refresh(); });
             shuffleBtn.ToolTip = "Shuffle";
             var prev = LiveUi.RoundButton(LiveUi.Glyph(LiveUi.GPrev, 20, Brushes.White), 42, clear, hover, () => { if (NowPlaying.Available) NowPlaying.Previous(); else Native.PressKeys(0xB1); });
             playGlyph = LiveUi.Glyph(LiveUi.GPlay, 24, Brushes.White);
@@ -196,7 +235,7 @@ namespace MacLook
                 () => { if (NowPlaying.Available) NowPlaying.PlayPause(); else Native.PressKeys(0xB3); Refresh(); });
             var next = LiveUi.RoundButton(LiveUi.Glyph(LiveUi.GNext, 20, Brushes.White), 42, clear, hover, () => { if (NowPlaying.Available) NowPlaying.Next(); else Native.PressKeys(0xB0); });
             repeatGlyph = LiveUi.Glyph(LiveUi.GRepeatAll, 14, dim);
-            repeatBtn = LiveUi.RoundButton(repeatGlyph, 34, clear, hover, () => { NowPlaying.CycleRepeat(); Refresh(); });
+            repeatBtn = LiveUi.RoundButton(repeatGlyph, 34, clear, hover, () => { if (NowPlaying.Available) NowPlaying.CycleRepeat(); Refresh(); });
             repeatBtn.ToolTip = "Repeat";
             var buttons = new UIElement[] { shuffleBtn, prev, playBtn, next, repeatBtn };
             for (int i = 0; i < buttons.Length; i++) { Grid.SetColumn(buttons[i], i); row.Children.Add(buttons[i]); }
@@ -295,7 +334,7 @@ namespace MacLook
         }
 
         // ------------------------------------------------------------------ show / hide
-        public void ShowAnimated()
+        public void ShowAnimated(bool activate)
         {
             hiding = false;
             if (!placed)
@@ -308,8 +347,9 @@ namespace MacLook
             Refresh();
             BeginAnimation(OpacityProperty, null);
             Opacity = 0;
+            ShowActivated = activate;
             Show();
-            Activate();
+            if (activate) Activate();
             refresh.Start();
             var d = TimeSpan.FromMilliseconds(240);
             BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(140)));
@@ -339,6 +379,23 @@ namespace MacLook
                 Hide();
             };
             BeginAnimation(OpacityProperty, fade);
+        }
+
+        /// <summary>Hides at once, with no animation (a game just went fullscreen). The refresh timer stops too.</summary>
+        public void HideNow()
+        {
+            hiding = false;
+            refresh.Stop();
+            title.Stop(); artist.Stop();
+            morph.Snap(morph.Target); trackThick.Snap(4);
+            Hide();
+        }
+
+        /// <summary>Already open: lift it above other windows and give it focus.</summary>
+        public void BringToFront()
+        {
+            if (!Topmost) { Topmost = true; Topmost = false; }   // raise it without pinning it on top
+            Activate();
         }
 
         private void Drag()
@@ -421,11 +478,12 @@ namespace MacLook
                     shownVersion = NowPlaying.TrackVersion;
                 }
 
-                if (!scrubbing) ShowProgress(NowPlaying.PositionSec, NowPlaying.DurationSec);
-                playGlyph.Text = NowPlaying.IsPlaying ? LiveUi.GPause : LiveUi.GPlay;
+                // No session: nothing of an old track (time, colour, album) may linger on screen.
+                if (!scrubbing) ShowProgress(has ? NowPlaying.PositionSec : 0, has ? NowPlaying.DurationSec : 0);
+                playGlyph.Text = has && NowPlaying.IsPlaying ? LiveUi.GPause : LiveUi.GPlay;
 
                 // The art's own colour tints the progress bar and the active toggles.
-                var tint = new SolidColorBrush(NowPlaying.HasTint ? NowPlaying.Tint : Colors.White);
+                var tint = new SolidColorBrush(has && NowPlaying.HasTint ? NowPlaying.Tint : Colors.White);
                 tint.Freeze();
                 trackFill.Background = tint;
                 var dim = LiveUi.Solid(0xB3, 0xFF, 0xFF, 0xFF);
@@ -439,9 +497,9 @@ namespace MacLook
 
                 string app = has ? NowPlaying.AppName : "—";
                 dFrom.Text = app;
-                dAlbum.Text = NowPlaying.Album.Length > 0 ? NowPlaying.Album : "—";
-                dTrack.Text = NowPlaying.TrackNumber > 0 ? (NowPlaying.TrackCount > 0 ? NowPlaying.TrackNumber + " of " + NowPlaying.TrackCount : NowPlaying.TrackNumber.ToString()) : "—";
-                dPosition.Text = NowPlaying.DurationSec > 0
+                dAlbum.Text = has && NowPlaying.Album.Length > 0 ? NowPlaying.Album : "—";
+                dTrack.Text = has && NowPlaying.TrackNumber > 0 ? (NowPlaying.TrackCount > 0 ? NowPlaying.TrackNumber + " of " + NowPlaying.TrackCount : NowPlaying.TrackNumber.ToString()) : "—";
+                dPosition.Text = has && NowPlaying.DurationSec > 0
                     ? LiveTimer.Format(TimeSpan.FromSeconds(Math.Floor(NowPlaying.PositionSec))) + " of " + LiveTimer.Format(TimeSpan.FromSeconds(NowPlaying.DurationSec))
                     : "—";
                 dShuffle.Text = !NowPlaying.CanShuffle && NowPlaying.Shuffle == null ? "Not offered by " + app : sh ? "On" : "Off";
@@ -454,7 +512,7 @@ namespace MacLook
         /// <summary>Cross-fades the glowing backdrop to the new art's colours.</summary>
         private void ShowAmbient()
         {
-            var amb = NowPlaying.Ambient;
+            var amb = NowPlaying.HasSession ? NowPlaying.Ambient : null;
             object key = amb != null ? (object)amb : "none";
             if (ReferenceEquals(ambientShown, key)) return;
             ambientShown = key;
