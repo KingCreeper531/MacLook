@@ -345,12 +345,6 @@ namespace MacLook
             return DpiSpace.MonitorFromWindow(h, DpiSpace.MONITOR_DEFAULTTONEAREST);
         }
 
-        private static IntPtr StageOn(IntPtr mon)
-        {
-            IntPtr s;
-            return stages.TryGetValue(mon, out s) ? s : IntPtr.Zero;
-        }
-
         /// <summary>A stage window was minimized or went away: its screen has an empty stage now.</summary>
         private static void ForgetStage(IntPtr h)
         {
@@ -415,32 +409,73 @@ namespace MacLook
                 foreach (var x in wins) if (x.Hwnd == fg || x.Hwnd == root) { w = x; break; }
                 if (w == null || !Eligible(w.Hwnd)) return;   // the desktop, a tool window, a game...
                 var back = Find(w.Hwnd);
-                if (back != null) { tucked.Remove(back); SaveList(); }   // it came back by itself (Alt+Tab, Dock, taskbar)
+                if (back != null)
+                {
+                    // It came back by itself (Alt+Tab, Dock, taskbar). If our minimize is still queued behind a
+                    // busy app it would land on the new stage window later: queue the way back behind it.
+                    UndoPendingMinimize(back);
+                    tucked.Remove(back);
+                    SaveList();
+                }
 
-                // Each screen has its own stage: only what shares the new stage window's screen makes way for it.
+                // Each screen has its own stage: only what is on the new stage window's screen makes way for it.
                 IntPtr mon = MonitorOf(w.Hwnd);
-                IntPtr old = StageOn(mon);
+                var olds = TakeStagesOn(mon, w.Hwnd);
                 stage = w.Hwnd;
                 stages[mon] = w.Hwnd;
                 companions.Remove(w.Hwnd);
-                AppWindow ow = null;
-                if (old != IntPtr.Zero && old != stage && Eligible(old) && MonitorOf(old) == mon)
+                var leaving = new List<AppWindow>();
+                bool sameApp = false;
+                foreach (var old in olds)
                 {
+                    AppWindow ow = null;
                     foreach (var x in wins) if (x.Hwnd == old) { ow = x; break; }
                     if (ow == null) ow = WindowTracker.Describe(old);
-                }
-                if (ow != null && ow.GroupKey == w.GroupKey)
-                {
-                    // Another window of the same app: like macOS, it joins the stage instead of pushing its sibling away.
-                    if (!companions.Contains(old)) companions.Add(old);
-                    return;
+                    if (ow == null) continue;
+                    if (ow.GroupKey == w.GroupKey)
+                    {
+                        // Another window of the same app: like macOS, it joins the stage instead of pushing its sibling away.
+                        sameApp = true;
+                        if (!companions.Contains(old)) companions.Add(old);
+                    }
+                    else leaving.Add(ow);
                 }
                 // A different app: the whole stage set goes to the strip, the window that was active ending up on top.
-                TuckCompanions(mon, IntPtr.Zero);
-                if (ow != null) Tuck(ow, 0, true, 0);
+                if (!sameApp) TuckCompanions(mon, IntPtr.Zero);
+                foreach (var ow in leaving) Tuck(ow, 0, true, 0);
                 if (strip != null) strip.Layout();
             }
             catch (Exception ex) { Program.Log(ex); }
+        }
+
+        /// <summary>
+        /// The stage windows now on screen mon (other than except), found by where they are now rather than
+        /// where they took the stage, so one dragged across from another screen is included; they lose their
+        /// stage entries. Eligible ones only, the most recently active last (so it ends up on top when tucked).
+        /// </summary>
+        private static List<IntPtr> TakeStagesOn(IntPtr mon, IntPtr except)
+        {
+            var found = new List<IntPtr>();
+            foreach (var s in stages.Values.Concat(new[] { stage }))
+            {
+                if (s == IntPtr.Zero || s == except || found.Contains(s) || !Native.IsWindow(s) || MonitorOf(s) != mon) continue;
+                found.Add(s);
+            }
+            foreach (var kv in stages.ToList()) if (found.Contains(kv.Value) || kv.Value == except) stages.Remove(kv.Key);
+            if (found.Remove(stage)) found.Add(stage);
+            found.RemoveAll(s => !Eligible(s));
+            return found;
+        }
+
+        /// <summary>
+        /// A tucked window is back in use before our posted minimize reached it (a busy app): post the way back
+        /// behind it, so it doesn't vanish later. SW_RESTORE would un-maximize a maximized window: SW_MAXIMIZE.
+        /// </summary>
+        private static void UndoPendingMinimize(Tucked t)
+        {
+            IntPtr h = t.H;
+            if (!t.MinimizeSent || t.SeenIconic || !Native.IsWindow(h) || Native.IsIconic(h) || !Native.IsWindowVisible(h)) return;
+            Native.ShowWindowAsync(h, Native.IsZoomed(h) ? Native.SW_MAXIMIZE : Native.SW_RESTORE);
         }
 
         /// <summary>The stage set's other windows on screen mon go to the strip (those on other screens stay).</summary>
@@ -562,15 +597,16 @@ namespace MacLook
                 busyUntil = DateTime.Now.AddMilliseconds(BusyMs);
                 Rect from; double angle;
                 bool hadCard = strip.TakeCard(t, out from, out angle);
+                UndoPendingMinimize(t);   // Activate below only restores it if it is minimized already
                 tucked.Remove(t);
                 SaveList();
                 // It returns to its own screen, and only that screen's stage set makes way.
                 IntPtr mon = MonitorOf(t.H);
-                IntPtr old = StageOn(mon);
+                var olds = TakeStagesOn(mon, t.H);
                 stage = t.H;
                 stages[mon] = t.H;
                 TuckCompanions(mon, t.H);
-                if (old != IntPtr.Zero && old != t.H && Eligible(old) && MonitorOf(old) == mon)
+                foreach (var old in olds)
                 {
                     var ow = WindowTracker.Describe(old);
                     if (ow != null) Tuck(ow, 0, true, 0);

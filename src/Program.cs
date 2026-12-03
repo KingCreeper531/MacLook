@@ -63,6 +63,7 @@ namespace MacLook
                 Taskbar.Restore();
                 try { Settings.Load(); WindowAnimator.RestoreAfterCrash(); Tiling.RestoreAfterCrash(); } catch { }
                 try { WindowAnimator.RevealLeftovers(true); } catch { }   // windows left invisible mid-animation
+                try { StageManager.RestoreAfterCrash(); } catch { }        // windows Stage Manager had tucked away
                 return;
             }
             if (args.Length > 1 && args[0].Equals("--make-icon", StringComparison.OrdinalIgnoreCase))
@@ -201,6 +202,7 @@ namespace MacLook
             Try(WindowAnimator.RestoreAfterCrash);
             Try(Tiling.RestoreAfterCrash);
             Try(() => WindowAnimator.RevealLeftovers(true));
+            Try(StageManager.RestoreAfterCrash);
             Try(Taskbar.Restore);
             InstallInfo.Unregister(wipe, Config.Dir);
             if (!quiet) MessageBox.Show("Mac Look has been removed.", "Uninstall Mac Look", MessageBoxButton.OK, MessageBoxImage.Information);
