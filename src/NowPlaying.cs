@@ -449,6 +449,18 @@ namespace MacLook
             });
         }
 
+        /// <summary>Self-test only (--selftest): pretend a track is playing, with the given art (PNG/JPEG bytes).</summary>
+        internal static void FakeForTest(string title, string artist, string album, string app, byte[] art)
+        {
+            Available = true; HasSession = true; IsPlaying = true;
+            Title = title; Artist = artist; Album = album; AppName = app;
+            DurationSec = 214; posSec = 63; posStamp = DateTime.UtcNow;
+            CanPlayPause = CanNext = CanPrevious = CanSeek = CanShuffle = CanRepeat = true;
+            Shuffle = false; Repeat = 0;
+            trackKey = "selftest"; TrackVersion++;
+            if (art != null) SetArt(art, "selftest"); else Raise();
+        }
+
         private static void SetArt(byte[] bytes, string key)
         {
             try

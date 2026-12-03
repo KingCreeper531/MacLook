@@ -450,7 +450,10 @@ namespace MacLook
             // Apps that draw their own (often smaller) buttons: the assumed area would cover their other
             // title bar icons. Use the measured width of their real buttons instead.
             int width = r.Right - r.Left;
-            if (width != measuredFor) MeasureSoon((int)bx, (int)by, (int)bw, (int)bh, width);
+            // Measure when the size changes; if a measurement found nothing (the app hadn't drawn its title bar
+            // yet), try again a little later, a few times.
+            if (width != measuredFor || (measuredWidth == 0 && measureTries < MeasureRetries && DateTime.Now >= measureAgainAt))
+                MeasureSoon((int)bx, (int)by, (int)bw, (int)bh, width);
             if (measuredWidth > 0 && measuredWidth < bw) { bx += bw - measuredWidth; bw = measuredWidth; }
 
             // Re-check the title bar colour now and then (apps finish painting, switch themes, gain or lose focus),
@@ -483,6 +486,9 @@ namespace MacLook
         private int measuredFor = -1;      // window width the measurement belongs to
         private double measuredWidth;      // physical px from the right edge of the caption area; 0 = use Windows' area
         private bool measuring;
+        private int measureTries;
+        private DateTime measureAgainAt;
+        private const int MeasureRetries = 3, MeasureRetryMs = 1500;
 
         /// <summary>
         /// Find how wide the app's minimize / maximize / close really are, on a worker thread:
@@ -494,6 +500,7 @@ namespace MacLook
         {
             if (measuring || closed) return;
             measuring = true;
+            measureTries = width == measuredFor ? measureTries + 1 : 0;
             measuredFor = width;
             IntPtr win = target, me = self;
             double sc = scale;
@@ -507,6 +514,7 @@ namespace MacLook
                 {
                     measuring = false;
                     if (closed) return;
+                    measureAgainAt = DateTime.Now.AddMilliseconds(MeasureRetryMs);
                     if (Math.Abs(result - measuredWidth) > 1) { measuredWidth = result; Position(); }
                 }));
             });

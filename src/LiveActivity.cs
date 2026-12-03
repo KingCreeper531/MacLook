@@ -660,7 +660,6 @@ namespace MacLook
 
         private readonly Canvas root = new Canvas();
         private readonly Border island, shadow;
-        private readonly RectangleGeometry clip = new RectangleGeometry();
         private readonly Image standIn = new Image { Stretch = Stretch.Fill, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top };
         private readonly Grid content = new Grid { HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top };
         private readonly ScaleTransform contentScale = new ScaleTransform(1, 1);
@@ -700,7 +699,7 @@ namespace MacLook
             island = new Border
             {
                 Background = LiveUi.Solid(0xF5, 0x10, 0x10, 0x12), BorderBrush = LiveUi.Solid(0x26, 0xFF, 0xFF, 0xFF),
-                BorderThickness = new Thickness(0.8), Clip = clip
+                BorderThickness = new Thickness(0.8)
             };
             var layers = new Grid();
             layers.Children.Add(standIn);
@@ -841,8 +840,10 @@ namespace MacLook
             Canvas.SetLeft(shadow, x + 2); Canvas.SetTop(shadow, y + 2);
             shadow.Width = Math.Max(0, w - 4); shadow.Height = Math.Max(0, h - 4); shadow.CornerRadius = new CornerRadius(r);
             shadow.Opacity = LiveUi.Clamp01(p);
-            clip.Rect = new Rect(0, 0, w, h);
-            clip.RadiusX = r; clip.RadiusY = r;
+            // A fresh, frozen clip each frame: changing one shared geometry in place could be drawn stale.
+            var c = new RectangleGeometry(new Rect(0, 0, w, h), r, r);
+            c.Freeze();
+            island.Clip = c;
             // The pill's picture fades out fast; the full content fades in once there's room for it.
             standIn.Opacity = LiveUi.Clamp01(1 - p * 3.5);
             content.Opacity = LiveUi.Clamp01((p - 0.3) / 0.55);

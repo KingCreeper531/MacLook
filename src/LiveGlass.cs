@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows;
@@ -11,24 +12,39 @@ using System.Windows.Threading;
 namespace MacLook
 {
     /// <summary>
-    /// Keeps a glass surface (the Dock, the menu bar) refracting what is really behind it right now,
+    /// Keeps a glass surface (the Dock, the menu bar, System Settings) refracting what is really behind it,
     /// instead of a photo of the desktop taken when it appeared.
     ///
-    /// The trick: for the few milliseconds of each screen grab, our window is excluded from capture
-    /// (SetWindowDisplayAffinity WDA_EXCLUDEFROMCAPTURE), so the grab shows the windows underneath it.
-    /// It never leaves the screen, so nothing flickers. The grab and the glass rendering run on a worker
-    /// thread; a new picture is only rendered when what's behind actually changed.
+    /// The trick: for the few milliseconds of a screen grab, our window is excluded from capture
+    /// (SetWindowDisplayAffinity WDA_EXCLUDEFROMCAPTURE), so the grab shows what is underneath it. It never
+    /// leaves the screen, so nothing flickers for the person in front of it. But screen recorders and
+    /// streams use the same capture, so grabs are kept rare: only when a window moves, appears or goes
+    /// away near the surface (up to 15 a second while that happens), plus a slow refresh every few seconds
+    /// for things that change without moving (a video, a live wallpaper). Mac Look's own screen grabs wait
+    /// for ours to finish (ScreenCapture.Gate), so its screenshots always include the bars.
     /// </summary>
     internal class LiveGlass
     {
         [DllImport("user32.dll")] private static extern bool SetWindowDisplayAffinity(IntPtr h, uint affinity);
         [DllImport("dwmapi.dll")] private static extern int DwmFlush();
+        [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr h, out Native.RECT r);
+        [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr h, uint flags);
 
         private const uint WDA_NONE = 0, WDA_EXCLUDEFROMCAPTURE = 0x11;
-        private const int FastMs = 50;        // ~20 updates a second while things move behind the glass
-        private const int SlowMs = 300;       // when nothing has changed for a while
-        private const int QuietTicks = 12;    // unchanged grabs before slowing down
-        private const int Margin = 48;        // extra pixels around the surface, for the blur and the bent edge
+        private const int TickMs = 66;          // at most ~15 grabs a second, while windows move nearby
+        private const int IdleRefreshMs = 3000; // otherwise, now and then (videos, live wallpapers)
+        private const int Margin = 48;          // extra pixels around the surface, for the blur and the bent edge
+
+        private const uint EVENT_SYSTEM_FOREGROUND = 3, EVENT_SYSTEM_MINIMIZEEND = 0x17;
+        private const uint EVENT_OBJECT_DESTROY = 0x8001, EVENT_OBJECT_HIDE = 0x8003, EVENT_OBJECT_LOCATIONCHANGE = 0x800B;
+        private const uint WINEVENT_SKIPOWNPROCESS = 2;
+
+        /// <summary>This Windows can't exclude a window from capture (before Windows 10 2004): use desktop photos.</summary>
+        public static bool Unsupported { get; private set; }
+
+        private static readonly List<LiveGlass> all = new List<LiveGlass>();
+        private static readonly List<IntPtr> hooks = new List<IntPtr>();
+        private static Native.WinEventDelegate hookProc;
 
         private readonly Window win;
         private readonly Border target;
@@ -36,31 +52,88 @@ namespace MacLook
         private readonly Func<bool> active;
         private readonly DispatcherTimer timer;
         private IntPtr hwnd;
-        private bool busy, broken;
+        private bool busy, dirty = true;
         private long lastSig;
-        private int quiet;
+        private DateTime lastGrab = DateTime.MinValue;
+        private Native.RECT watch;   // screen area whose changes matter to this surface
 
         public LiveGlass(Window win, Border target, Func<GlassStyle> style, Func<bool> active)
         {
             this.win = win; this.target = target; this.style = style; this.active = active;
-            timer = new DispatcherTimer(DispatcherPriority.Normal) { Interval = TimeSpan.FromMilliseconds(FastMs) };
+            timer = new DispatcherTimer(DispatcherPriority.Normal) { Interval = TimeSpan.FromMilliseconds(TickMs) };
             timer.Tick += (s, e) => Tick();
         }
 
-        /// <summary>False if this version of Windows can't exclude a window from capture (before Windows 10 2004).</summary>
-        public bool Working { get { return !broken; } }
+        /// <summary>False when live glass can't work on this PC (then the surfaces use a desktop photo).</summary>
+        public bool Working { get { return !Unsupported; } }
 
-        public void Start() { timer.Start(); }
-        public void Stop() { timer.Stop(); }
+        public void Start()
+        {
+            if (!all.Contains(this)) all.Add(this);
+            InstallHooks();
+            dirty = true;
+            timer.Start();
+        }
 
-        /// <summary>Something changed on our side (theme, glass settings): render again on the next tick.</summary>
-        public void Invalidate() { lastSig = 0; quiet = 0; timer.Interval = TimeSpan.FromMilliseconds(FastMs); }
+        public void Stop()
+        {
+            timer.Stop();
+            all.Remove(this);
+        }
 
+        /// <summary>Something changed on our side (theme, glass settings, size): render again on the next tick.</summary>
+        public void Invalidate() { lastSig = 0; dirty = true; }
+
+        /// <summary>Re-grab everything soon (e.g. the wallpaper changed).</summary>
+        public static void InvalidateAll() { foreach (var g in all) g.Invalidate(); }
+
+        // ------------------------------------------------------------------ what changed nearby
+        private static void InstallHooks()
+        {
+            if (hooks.Count > 0 || Program.Headless) return;
+            hookProc = OnWinEvent;
+            hooks.Add(Native.SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, IntPtr.Zero, hookProc, 0, 0, WINEVENT_SKIPOWNPROCESS));
+            hooks.Add(Native.SetWinEventHook(EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, IntPtr.Zero, hookProc, 0, 0, WINEVENT_SKIPOWNPROCESS));
+            hooks.Add(Native.SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, IntPtr.Zero, hookProc, 0, 0, WINEVENT_SKIPOWNPROCESS));
+        }
+
+        public static void Shutdown()
+        {
+            foreach (var h in hooks) if (h != IntPtr.Zero) Native.UnhookWinEvent(h);
+            hooks.Clear();
+            foreach (var g in all.ToArray()) g.timer.Stop();
+        }
+
+        private static void OnWinEvent(IntPtr hook, uint ev, IntPtr h, int idObject, int idChild, uint thread, uint time)
+        {
+            // Called from inside the message loop: nothing may escape from here.
+            try
+            {
+                if (idObject != 0 || h == IntPtr.Zero || all.Count == 0) return;
+                bool gone = ev == EVENT_OBJECT_DESTROY || ev == EVENT_OBJECT_HIDE;
+                // Controls moving inside an app (scrolling, layout) don't change what's behind the glass.
+                if (!gone && GetAncestor(h, 2 /* GA_ROOT */) != h) return;
+                Native.RECT r;
+                bool known = GetWindowRect(h, out r) && r.Right > r.Left;
+                foreach (var g in all)
+                {
+                    if (g.dirty) continue;
+                    // A window that's gone (no rect any more) may have been anywhere: check everything.
+                    if (!known || (r.Left < g.watch.Right && r.Right > g.watch.Left && r.Top < g.watch.Bottom && r.Bottom > g.watch.Top))
+                        g.dirty = true;
+                }
+            }
+            catch { }
+        }
+
+        // ------------------------------------------------------------------ grabbing and rendering
         private void Tick()
         {
             try
             {
-                if (busy || broken || !Settings.LiveGlass || !win.IsVisible || !active()) return;
+                if (busy || Unsupported || !Settings.LiveGlass || !win.IsVisible || !active()) return;
+                bool due = dirty || (DateTime.Now - lastGrab).TotalMilliseconds >= IdleRefreshMs;
+                if (!due) return;
                 if (hwnd == IntPtr.Zero) hwnd = new WindowInteropHelper(win).Handle;
                 if (hwnd == IntPtr.Zero) return;
                 var src = PresentationSource.FromVisual(target);
@@ -78,35 +151,43 @@ namespace MacLook
                 int cx = Math.Max(vs.Left, x - Margin), cy = Math.Max(vs.Top, y - Margin);
                 int cw = Math.Min(vs.Right, x + w + Margin) - cx, ch = Math.Min(vs.Bottom, y + h + Margin) - cy;
                 if (cw < 2 || ch < 2) return;
+                watch = new Native.RECT { Left = cx, Top = cy, Right = cx + cw, Bottom = cy + ch };
 
                 // What we draw depends on the place, size and style too, not only on the pixels behind.
                 long shape = ((((long)x * 31 + y) * 31 + w) * 31 + h) * 31 + (long)(radius * 10)
                              + (long)(s.Blur * 7919 + s.TintAmount * 100003 + s.Refraction * 1009 + s.Highlight * 101 + s.Tint);
                 busy = true;
+                dirty = false;
+                lastGrab = DateTime.Now;
                 IntPtr me = hwnd;
                 var ui = win.Dispatcher;
                 ThreadPool.QueueUserWorkItem(_ =>
                 {
                     BitmapSource img = null;
-                    bool changed = false, failed = false;
+                    bool failed = false;
                     try
                     {
-                        Pix pix;
-                        try
+                        Pix pix = null;
+                        // One grab at a time across Mac Look: its own screenshots must never see the bars hidden.
+                        lock (ScreenCapture.Gate)
                         {
-                            if (!SetWindowDisplayAffinity(me, WDA_EXCLUDEFROMCAPTURE)) failed = true;
-                            DwmFlush();   // wait until the screen is composed without us
-                            pix = failed ? null : ScreenCapture.CaptureRegion(cx, cy, cw, ch);
+                            try
+                            {
+                                if (!SetWindowDisplayAffinity(me, WDA_EXCLUDEFROMCAPTURE)) failed = true;
+                                else
+                                {
+                                    DwmFlush();   // wait until the screen is composed without us
+                                    pix = ScreenCapture.CaptureRegion(cx, cy, cw, ch);
+                                }
+                            }
+                            finally { SetWindowDisplayAffinity(me, WDA_NONE); }
                         }
-                        finally { SetWindowDisplayAffinity(me, WDA_NONE); }
-
                         if (pix != null)
                         {
                             long sig = Signature(pix) ^ shape;
                             if (sig != lastSig)
                             {
                                 lastSig = sig;
-                                changed = true;
                                 img = GlassFx.Render(pix, x, y, w, h, radius, s);
                             }
                         }
@@ -118,14 +199,13 @@ namespace MacLook
                         busy = false;
                         if (failed)
                         {
-                            // Older Windows: fall back to the desktop photo the surfaces already use.
-                            broken = true;
-                            timer.Stop();
-                            Program.Log("Live glass isn't supported on this version of Windows");
+                            if (Unsupported) return;
+                            // Older Windows: every surface goes back to the desktop photo.
+                            Unsupported = true;
+                            Program.Log("Live glass isn't supported on this version of Windows; using a desktop photo instead");
+                            Program.RefreshGlass();
                             return;
                         }
-                        quiet = changed ? 0 : quiet + 1;
-                        timer.Interval = TimeSpan.FromMilliseconds(quiet > QuietTicks ? SlowMs : FastMs);
                         if (img == null) return;
                         var brush = new ImageBrush(img) { Stretch = Stretch.Fill };
                         brush.Freeze();

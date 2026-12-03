@@ -289,7 +289,7 @@ namespace MacLook
             catch (Exception ex) { snapBusy = false; Program.Log(ex); }
         }
 
-        public static void RefreshForeground() { Snapshot(Native.GetForegroundWindow()); }
+        public static void RefreshForeground() { if (!Program.Headless) Snapshot(Native.GetForegroundWindow()); }
 
         private static BitmapSource Capture(IntPtr h, out Rect frame)
         {

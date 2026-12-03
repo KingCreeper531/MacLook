@@ -33,6 +33,13 @@ namespace MacLook
         public static SwitcherWindow Switcher;
 
         public static bool IsFullscreen;
+
+        /// <summary>
+        /// Self-test (--selftest): runs on its own hidden desktop and must not change anything in the user's
+        /// session: no taskbar, Snap, animation setting, hooks, hotkeys, clipboard, app bars or settings file.
+        /// </summary>
+        public static bool Headless;
+        private static bool liveWas = true;
         private static System.Windows.Threading.DispatcherTimer applyTimer;
 
         /// <summary>What the desktop looks like behind the menu bar and dock (source for their glass).</summary>
@@ -117,6 +124,12 @@ namespace MacLook
             new WindowInteropHelper(Dock).EnsureHandle();
             if (Settings.HideTaskbar) Taskbar.Hide(); else Taskbar.Restore();   // also undoes a hidden taskbar left by a crash
             bool demo = Array.IndexOf(args, "--demo") >= 0;
+            int st = Array.IndexOf(args, "--selftest");
+            string selftest = st >= 0 && st + 1 < args.Length ? args[st + 1] : null;
+            if (selftest != null) { Headless = true; ScreenCapture.TestPattern = true; }   // test pictures never show the real screen
+            int bdArg = Array.IndexOf(args, "--backdrop");
+            if (selftest != null && bdArg >= 0 && bdArg + 1 < args.Length) ScreenCapture.TestBackdrop = args[bdArg + 1];
+            else if (selftest != null) ScreenCapture.TestBackdrop = Wallpaper.CurrentImagePath();   // whatever this PC's background is
             Launcher.Later(StartupDelayMs, () =>
             {
                 started = true;
@@ -136,6 +149,7 @@ namespace MacLook
                 // Each piece starts on its own, so one failing (e.g. a bad Launchpad cache) can't silently
                 // leave the Windows key, window animations or Mac buttons switched off.
                 Try(AppCatalog.Load);
+                if (Headless) { SelfTest.Run(selftest); return; }   // nothing below touches the user's session
                 Try(WinKey.Install);
                 Try(WindowAnimator.Install);
                 Try(HotCorners.Start);
@@ -144,7 +158,8 @@ namespace MacLook
                 Try(Tiling.Start);
                 Try(StageManager.Start);
                 Try(ScreenSaver.Start);
-                if (demo) Demo(); else Try(Updater.Start);
+                if (demo) Demo();
+                else Try(Updater.Start);
             });
 
             app.Run();
@@ -159,6 +174,9 @@ namespace MacLook
                     "Uninstall Mac Look", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes;
             InstallInfo.StopRunning();
             try { Settings.Load(); if (Wallpaper.CanRestore) Wallpaper.Restore(); } catch (Exception ex) { Log(ex); }
+            // Stopped, not quit: put back what a running Mac Look changes for the session.
+            Try(WindowAnimator.RestoreAfterCrash);
+            Try(Tiling.RestoreAfterCrash);
             Try(Taskbar.Restore);
             InstallInfo.Unregister(wipe, Config.Dir);
             if (!quiet) MessageBox.Show("Mac Look has been removed.", "Uninstall Mac Look", MessageBoxButton.OK, MessageBoxImage.Information);
@@ -203,6 +221,9 @@ namespace MacLook
                 MenuBar.RegisterShortcuts();
                 WindowButtons.Refresh();
                 ClipboardHistory.Start();   // starts or stops with its setting
+                // Live glass just switched off: the bars need a fresh desktop photo instead.
+                if (liveWas && !Settings.LiveGlass) RecaptureDesktop();
+                liveWas = Settings.LiveGlass;
                 Tiling.Start();             // same
             }
             catch (Exception ex) { Log(ex); }
@@ -225,6 +246,12 @@ namespace MacLook
         public static void RecaptureDesktop()
         {
             if (!started || recapturing) return;
+            if (Settings.LiveGlass && !LiveGlass.Unsupported)
+            {
+                // Live glass sees behind the bars by itself: no need to hide them for a photo.
+                LiveGlass.InvalidateAll();
+                return;
+            }
             if (IsFullscreen)
             {
                 // The screen shows a game or video, not the desktop: photograph it once fullscreen ends.
@@ -307,6 +334,7 @@ namespace MacLook
         {
             if (cleaned) return;
             cleaned = true;
+            if (Headless) return;   // the self-test changed nothing that needs putting back
             Try(WinKey.Uninstall);
             Try(WindowAnimator.Uninstall);
             Try(WindowButtons.Stop);
@@ -316,6 +344,7 @@ namespace MacLook
             Try(NowPlaying.Stop);
             Try(AudioMeter.Close);
             Try(Tiling.Stop);
+            Try(LiveGlass.Shutdown);
             Try(WindowGlass.RestoreAll);
             Try(AppBar.RemoveAll);
             Try(Taskbar.Restore);
@@ -327,8 +356,13 @@ namespace MacLook
             try { a(); } catch (Exception ex) { Log(ex); }
         }
 
+        /// <summary>Self-test only: also sees every logged line.</summary>
+        public static Action<string> LogHook;
+
         public static void Log(object o)
         {
+            var hook = LogHook;
+            if (hook != null) { try { hook(Convert.ToString(o)); } catch { } }
             try
             {
                 File.AppendAllText(Path.Combine(Config.Dir, "log.txt"), DateTime.Now.ToString("s") + "  " + o + Environment.NewLine);

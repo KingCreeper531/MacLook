@@ -45,6 +45,14 @@ namespace MacLook
 
         public static bool Running { get { return source != null; } }
 
+        /// <summary>Self-test only: add an entry as if it had been copied (the real clipboard is never read).</summary>
+        internal static void AddForTest(string text)
+        {
+            items.Insert(0, text);
+            var h = Changed;
+            if (h != null) h();
+        }
+
         /// <summary>Start listening if Settings.ClipboardHistory is on; otherwise stop and forget everything. Safe to call again.</summary>
         public static void Start()
         {

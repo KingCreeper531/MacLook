@@ -260,7 +260,8 @@ namespace MacLook
         public static string OriginalWallpaper = "";
         public static bool BuiltinsAdded = false;
         public static int OriginalMinAnimate = -1;      // Windows' minimize-animation setting before Mac Look changed it (-1 = unchanged)
-        public static int OriginalWinArranging = -1;    // Windows' own Snap setting before Mac Look's tiling took over (-1 = unchanged)
+        public static int OriginalWinArranging = -1;    // 2.6 only: Windows' whole window-arranging switch before Mac Look turned it off (-1 = unchanged)
+        public static int OriginalDockMoving = -1;      // Windows' drag-to-edge snapping before Mac Look's tiling took over (-1 = unchanged)
 
         private static System.Reflection.FieldInfo[] Fields
         {
@@ -318,6 +319,7 @@ namespace MacLook
 
         public static void Save()
         {
+            if (Program.Headless) return;   // self-test: never write the user's settings
             Directory.CreateDirectory(Config.Dir);
             var ci = System.Globalization.CultureInfo.InvariantCulture;
             File.WriteAllLines(Config.SettingsFile, Fields.Select(f =>

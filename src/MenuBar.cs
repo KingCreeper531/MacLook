@@ -416,10 +416,10 @@ namespace MacLook
             Reposition();
             live = new LiveGlass(this, barGlass, () => GlassStyles.MenuBar, () => true);
             live.Start();
-            if (!Native.RegisterHotKey(hwnd, SpotlightHotkeyId, Native.MOD_ALT | Native.MOD_NOREPEAT, Native.VK_SPACE))
+            if (!Program.Headless && !Native.RegisterHotKey(hwnd, SpotlightHotkeyId, Native.MOD_ALT | Native.MOD_NOREPEAT, Native.VK_SPACE))
                 Program.Log("Alt+Space is already taken by another app; use the magnifier in the menu bar instead.");
             RegisterShortcuts();
-            if (!Native.RegisterHotKey(hwnd, MissionHotkeyId, Native.MOD_ALT | Native.MOD_CONTROL | Native.MOD_NOREPEAT, VkUp))
+            if (!Program.Headless && !Native.RegisterHotKey(hwnd, MissionHotkeyId, Native.MOD_ALT | Native.MOD_CONTROL | Native.MOD_NOREPEAT, VkUp))
                 Program.Log("Ctrl+Alt+Up is already taken; open Mission Control from the dock instead.");
 
             fast = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
@@ -455,6 +455,7 @@ namespace MacLook
         /// <summary>Ctrl+Shift+3/4/5 screenshots and Ctrl+Alt+Esc Force Quit (re-applied when Settings change).</summary>
         public void RegisterShortcuts()
         {
+            if (Program.Headless) return;   // self-test: leave the user's shortcuts alone
             if (hwnd == IntPtr.Zero) return;
             UnregisterShortcuts();
             uint cs = Native.MOD_CONTROL | ModShift | Native.MOD_NOREPEAT;   // Ctrl+Shift

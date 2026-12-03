@@ -22,6 +22,7 @@ namespace MacLook
     {
         private const uint EVENT_SYSTEM_MOVESIZESTART = 0x0A, EVENT_SYSTEM_MOVESIZEEND = 0x0B, WINEVENT_SKIPOWNPROCESS = 2;
         private const uint SPI_GETWINARRANGING = 0x82, SPI_SETWINARRANGING = 0x83;
+        private const uint SPI_GETDOCKMOVING = 0x90, SPI_SETDOCKMOVING = 0x91;
         private const uint SWP_NOSIZE = 1, SWP_NOMOVE = 2, SWP_NOZORDER = 4, SWP_NOACTIVATE = 0x10, SWP_NOOWNERZORDER = 0x200, SWP_ASYNCWINDOWPOS = 0x4000;
         private const int GWL_STYLE = -16;
         private const long WS_CHILD = 0x40000000, WS_THICKFRAME = 0x40000;
@@ -116,38 +117,52 @@ namespace MacLook
         }
 
         /// <summary>
-        /// Windows' Snap would fight ours (its own outline, its own layouts), so it's off for this session only:
-        /// not saved to the profile, and switched back when Mac Look quits. The original is remembered on disk,
-        /// so a crash can't make "off" look like the user's choice.
+        /// Windows' drag-to-edge snapping would fight ours (its own outline), so just that part is paused for this
+        /// session: not saved to the profile, and switched back when Mac Look quits. Win+Arrow, Snap layouts and
+        /// snapping windows side by side otherwise keep working. The original is remembered on disk, so a
+        /// crash can't make "off" look like the user's choice.
         /// </summary>
         private static void ApplySnapOff()
         {
-            if (originalArranging < 0 && Settings.OriginalWinArranging >= 0) originalArranging = Settings.OriginalWinArranging;
+            RestoreLegacy();
+            if (originalArranging < 0 && Settings.OriginalDockMoving >= 0) originalArranging = Settings.OriginalDockMoving;
             int on;
-            if (originalArranging < 0 && SpiGetBool(SPI_GETWINARRANGING, 0, out on, 0))
+            if (originalArranging < 0 && SpiGetBool(SPI_GETDOCKMOVING, 0, out on, 0))
             {
                 originalArranging = on != 0 ? 1 : 0;
-                Settings.OriginalWinArranging = originalArranging;
+                Settings.OriginalDockMoving = originalArranging;
                 try { Settings.Save(); } catch (Exception ex) { Program.Log(ex); }
             }
             if (originalArranging < 0) return;
-            SetArranging(false);
+            SetDockMoving(false);
         }
 
         private static void RestoreSnap()
         {
-            if (originalArranging < 0) originalArranging = Settings.OriginalWinArranging;
+            RestoreLegacy();
+            if (originalArranging < 0) originalArranging = Settings.OriginalDockMoving;
             if (originalArranging < 0) return;
-            SetArranging(originalArranging != 0);
+            SetDockMoving(originalArranging != 0);
             originalArranging = -1;
+            Settings.OriginalDockMoving = -1;
+            try { Settings.Save(); } catch (Exception ex) { Program.Log(ex); }
+        }
+
+        /// <summary>Mac Look 2.6 switched off all of Windows' window arranging: if that was left behind, put it back.</summary>
+        private static void RestoreLegacy()
+        {
+            if (Settings.OriginalWinArranging < 0) return;
+            bool on = Settings.OriginalWinArranging != 0;
+            // The docs disagree on whether the flag goes in uiParam or pvParam: pass it in both. fWinIni = 0: session only.
+            SpiSet(SPI_SETWINARRANGING, on ? 1u : 0u, new IntPtr(on ? 1 : 0), 0);
             Settings.OriginalWinArranging = -1;
             try { Settings.Save(); } catch (Exception ex) { Program.Log(ex); }
         }
 
-        private static void SetArranging(bool on)
+        private static void SetDockMoving(bool on)
         {
-            // The docs disagree on whether the flag goes in uiParam or pvParam: pass it in both. fWinIni = 0: session only.
-            SpiSet(SPI_SETWINARRANGING, on ? 1u : 0u, new IntPtr(on ? 1 : 0), 0);
+            // uiParam carries the new value; fWinIni = 0: this session only, never written to the profile.
+            SpiSet(SPI_SETDOCKMOVING, on ? 1u : 0u, IntPtr.Zero, 0);
         }
 
         // ------------------------------------------------------------------ events

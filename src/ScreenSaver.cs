@@ -161,6 +161,7 @@ namespace MacLook
         /// <summary>Any input ends it: start the exit transition (later calls do nothing).</summary>
         public static void Dismiss()
         {
+            if (TestHold) return;
             if (windows.Count == 0 || exiting) return;
             exiting = true;
             exitAt = Now;
@@ -168,6 +169,9 @@ namespace MacLook
         }
 
         internal static bool Armed { get { return armed; } }
+
+        /// <summary>Self-test only: ignore input (someone using the PC) so each picture can be taken.</summary>
+        internal static bool TestHold;
 
         private static void StartLoop()
         {

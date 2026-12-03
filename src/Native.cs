@@ -50,6 +50,7 @@ namespace MacLook
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr hWnd, StringBuilder sb, int max);
         public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
         [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lParam);
+        [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr parent, EnumWindowsProc cb, IntPtr lParam);
         [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr hWnd, uint cmd);
         public const uint GW_OWNER = 4;
         [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT r);
@@ -64,7 +65,14 @@ namespace MacLook
         [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int attr, out int val, int size);
         public const int DWMWA_CLOAKED = 14;
 
-        [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+        [DllImport("user32.dll", EntryPoint = "keybd_event")] private static extern void keybd_event_raw(byte vk, byte scan, uint flags, UIntPtr extra);
+
+        /// <summary>Synthetic key event; never sent by the self-test (it must not type into the user's session).</summary>
+        public static void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra)
+        {
+            if (Program.Headless) return;
+            keybd_event_raw(vk, scan, flags, extra);
+        }
         public const uint KEYEVENTF_EXTENDEDKEY = 1, KEYEVENTF_KEYUP = 2;
 
         [StructLayout(LayoutKind.Sequential)] private struct KEYBDINPUT { public ushort wVk, wScan; public uint dwFlags, time; public IntPtr dwExtraInfo; }
@@ -90,6 +98,7 @@ namespace MacLook
             keys[2].u.ki.wVk = (ushort)vk;
             keys[2].u.ki.wScan = (ushort)scan;
             keys[2].u.ki.dwFlags = KEYEVENTF_KEYUP | (extended ? KEYEVENTF_EXTENDEDKEY : 0);
+            if (Program.Headless) return false;
             return SendInput((uint)keys.Length, keys, Marshal.SizeOf(typeof(INPUT))) == keys.Length;
         }
 

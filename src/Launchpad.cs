@@ -121,6 +121,7 @@ namespace MacLook
             var t = new Thread(() =>
             {
                 var list = new List<AppEntry>();
+                var gone = new List<string>();
                 try
                 {
                     Type st = Type.GetTypeFromProgID("Shell.Application");
@@ -133,10 +134,12 @@ namespace MacLook
                         if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(path)) continue;
                         if (name.StartsWith("Uninstall", StringComparison.OrdinalIgnoreCase)) continue;
                         if (path.StartsWith("http", StringComparison.OrdinalIgnoreCase)) continue;
+                        if (Leftover(path)) { gone.Add(name); continue; }   // the app it opened has been uninstalled
                         list.Add(new AppEntry { Name = name, Path = path });
                     }
                 }
                 catch (Exception ex) { Program.Log(ex); }
+                if (gone.Count > 0) Program.Log("Launchpad leaves out " + gone.Count + " shortcuts to uninstalled apps: " + string.Join(" | ", gone.ToArray()));
                 // One entry per name and per id (two shortcuts can point at the same app; a repeated id
                 // would put the same cached tile into Launchpad twice).
                 try
@@ -152,6 +155,87 @@ namespace MacLook
             t.SetApartmentState(ApartmentState.STA);
             t.IsBackground = true;
             t.Start();
+        }
+
+        private static HashSet<string> steamInstalled;
+
+        /// <summary>
+        /// A Start menu shortcut whose app is gone: Windows (and Steam, Google Play Games) leave these behind
+        /// after an uninstall, and they only show a blank icon and fail to open. Checked where it can be:
+        /// a file that no longer exists, a Steam game no library has installed, a Play Games app whose icon
+        /// Play Games has removed. Anything else (Ubisoft, Epic, Store apps...) is kept.
+        /// </summary>
+        private static bool Leftover(string path)
+        {
+            try
+            {
+                // A plain file path (D:\Games\x.exe), not an app id or a URL. A drive that isn't there right now
+                // (USB, network) may come back, so only a missing file on a present drive counts.
+                if (path.Length > 3 && path[1] == ':' && path[2] == '\\')
+                    return !File.Exists(path) && !Directory.Exists(path) && Directory.Exists(System.IO.Path.GetPathRoot(path));
+                // A launcher link (steam://, uplay://, googleplaygames://...) that nothing on this PC can open any
+                // more: the launcher itself was uninstalled.
+                int sep = path.IndexOf("://", StringComparison.Ordinal);
+                if (sep > 1)
+                {
+                    using (var key = Microsoft.Win32.Registry.ClassesRoot.OpenSubKey(path.Substring(0, sep)))
+                        if (key == null) return true;
+                }
+                if (path.StartsWith("uplay://launch/", StringComparison.OrdinalIgnoreCase))
+                {
+                    // Ubisoft Connect lists each installed game under Installs\<id>.
+                    string id = path.Substring("uplay://launch/".Length).Split('/')[0];
+                    using (var installs = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SOFTWARE\WOW6432Node\Ubisoft\Launcher\Installs"))
+                    using (var launcher = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SOFTWARE\WOW6432Node\Ubisoft\Launcher"))
+                    {
+                        if (launcher != null && (installs == null || installs.OpenSubKey(id) == null)) return true;
+                    }
+                }
+                if (path.StartsWith("steam://rungameid/", StringComparison.OrdinalIgnoreCase))
+                {
+                    string id = path.Substring("steam://rungameid/".Length).Split('/', '?')[0];
+                    ulong n;
+                    // Non-Steam games added to Steam get 64-bit ids with no manifest: keep those.
+                    if (!ulong.TryParse(id, out n) || n > uint.MaxValue) return false;
+                    var installed = SteamInstalled();
+                    return installed != null && !installed.Contains(id);
+                }
+                if (path.StartsWith("googleplaygames://launch/", StringComparison.OrdinalIgnoreCase))
+                {
+                    var m = System.Text.RegularExpressions.Regex.Match(path, @"[?&]id=([^&]+)");
+                    if (!m.Success) return false;
+                    string cache = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Google\Play Games\image_cache");
+                    return Directory.Exists(cache) && !File.Exists(System.IO.Path.Combine(cache, m.Groups[1].Value + ".appicon.ico"));
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        /// <summary>App ids of Steam games installed in any Steam library (null if Steam isn't found).</summary>
+        private static HashSet<string> SteamInstalled()
+        {
+            if (steamInstalled != null) return steamInstalled;
+            try
+            {
+                string steam = Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Software\Valve\Steam", "SteamPath", null) as string;
+                if (string.IsNullOrEmpty(steam) || !Directory.Exists(steam)) return null;
+                var libs = new List<string> { System.IO.Path.Combine(steam, "steamapps") };
+                string vdf = System.IO.Path.Combine(steam, @"steamapps\libraryfolders.vdf");
+                if (File.Exists(vdf))
+                    foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(File.ReadAllText(vdf), "\"path\"\\s+\"([^\"]+)\""))
+                        libs.Add(System.IO.Path.Combine(m.Groups[1].Value.Replace(@"\\", @"\"), "steamapps"));
+                var ids = new HashSet<string>();
+                foreach (var lib in libs.Distinct(StringComparer.OrdinalIgnoreCase))
+                {
+                    if (!Directory.Exists(lib)) continue;
+                    foreach (var f in Directory.GetFiles(lib, "appmanifest_*.acf"))
+                        ids.Add(System.IO.Path.GetFileNameWithoutExtension(f).Substring("appmanifest_".Length));
+                }
+                steamInstalled = ids;
+            }
+            catch (Exception ex) { Program.Log(ex); }
+            return steamInstalled;
         }
 
         private static readonly string[] JunkExtensions = { ".chm", ".txt", ".htm", ".html", ".url", ".pdf", ".rtf", ".md", ".doc", ".docx", ".xml", ".ini", ".log", ".msc", ".cpl", ".hlp", ".bat", ".cmd", ".ps1", ".vbs" };

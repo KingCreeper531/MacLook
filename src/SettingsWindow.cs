@@ -76,6 +76,7 @@ namespace MacLook
             new[] { "Desktop & Dock", "", "#1C1C1E" },
             new[] { "Displays", "", "#0A84FF" },
             new[] { "Wallpaper", "", "#30B0C7" },
+            new[] { "Screen Saver", "", "#5E5CE6" },
             new[] { "Battery & Power", "", "#34C759" },
             new[] { "-" },
             new[] { "Launchpad", "", "#AF52DE" },
@@ -496,6 +497,7 @@ namespace MacLook
                 case "Menu Bar": MenuBarPage(); break;
                 case "Appearance": Appearance(); break;
                 case "Glass": GlassPage(); break;
+                case "Screen Saver": ScreenSaverPage(); break;
                 case "Icons & Windows": IconsPage(); break;
                 case "Launchpad": LaunchpadPage(); break;
                 case "Hot Corners & Keys": HotCornersPage(); break;
@@ -518,7 +520,9 @@ namespace MacLook
                 Row("Open Mac Look at login", null, Toggle(login, v => { try { Startup.Enabled = v; } catch (Exception ex) { Program.Log(ex); } }, false)),
                 Row("Use these System Settings for Windows", "Settings in the Dock, Launchpad and Spotlight, and the menu's System Settings, open this window instead of Windows Settings.", Toggle(Settings.MacSettingsForWindows, v => Settings.MacSettingsForWindows = v))));
             page.Children.Add(Group(
-                Row("Keyboard shortcuts", "Spotlight: Alt+Space    Mission Control: Ctrl+Alt+Up    Launchpad: Windows key", null)));
+                Row("Keyboard shortcuts", "Spotlight: Alt+Space    Mission Control: Ctrl+Alt+Up    Launchpad: Windows key", null),
+                Row("Clipboard history in Spotlight", "Spotlight's Clipboard tab keeps the last 40 pieces of text you copied, in memory only (never saved to disk). Passwords that apps mark as private are skipped.",
+                    Toggle(Settings.ClipboardHistory, v => Settings.ClipboardHistory = v))));
             page.Children.Add(Group(
                 Row("Install updates automatically", "Mac Look checks GitHub for new versions and updates itself.", Toggle(Settings.AutoUpdate, v => Settings.AutoUpdate = v)),
                 Row("Version " + Updater.CurrentText, null, Buttons(Button("Check for Updates", () => Updater.Check(true)), Button("GitHub", () => Launcher.Open(Updater.RepoUrl))))));
@@ -658,7 +662,9 @@ namespace MacLook
                 Row("Show app menus", "File, Edit, View, Window and Help.", Toggle(Settings.ShowAppMenus, v => Settings.ShowAppMenus = v)),
                 Row("Show Wi-Fi", null, Toggle(Settings.ShowWifi, v => Settings.ShowWifi = v)),
                 Row("Show Sound", null, Toggle(Settings.ShowSound, v => Settings.ShowSound = v)),
-                Row("Show Spotlight", null, Toggle(Settings.ShowSearch, v => Settings.ShowSearch = v))));
+                Row("Show Spotlight", null, Toggle(Settings.ShowSearch, v => Settings.ShowSearch = v)),
+                Row("Live Activities", "A pill next to the status icons while music plays or a timer runs. Right-click the clock to start a timer.",
+                    Toggle(Settings.LiveActivities, v => Settings.LiveActivities = v))));
             page.Children.Add(Caption("Clock"));
             page.Children.Add(Group(
                 Row("Show the day of the week", null, Toggle(Settings.ClockDay, v => Settings.ClockDay = v)),
@@ -720,15 +726,7 @@ namespace MacLook
                     Slider(0, 1, Settings.GlassClarity, "0.00", v => Settings.GlassClarity = v)),
                 Row("Live glass", "The Dock and menu bar glass follows whatever is behind it, all the time. Off uses a photo of your desktop (lighter on older PCs).",
                     Toggle(Settings.LiveGlass, v => Settings.LiveGlass = v))));
-            page.Children.Add(Caption("Screen Saver"));
-            page.Children.Add(Group(
-                Row("Style", "Aerial: a slow flight over mountains with a big clock. Retro: crisp 1-bit vector lines.",
-                    Segmented(new[] { "Aerial", "Retro" }, new[] { "aerial", "retro" }, Settings.ScreenSaverStyle, v => Settings.ScreenSaverStyle = v)),
-                Row("Lighting", "Auto follows the time of day.",
-                    Segmented(new[] { "Auto", "Morning", "Day", "Evening", "Night" }, new[] { "auto", "morning", "day", "evening", "night" }, Settings.ScreenSaverLighting, v => Settings.ScreenSaverLighting = v)),
-                Row("Start after", "Minutes without using the mouse or keyboard (0 = never). It's a screen saver, not a lock: use Lock Screen in the Apple menu to lock.",
-                    Slider(0, 60, Settings.ScreenSaverMinutes, "0", v => Settings.ScreenSaverMinutes = (int)Math.Round(v))),
-                Row("Preview", null, Button("Preview", () => ScreenSaver.Preview(Settings.ScreenSaverStyle, Settings.ScreenSaverLighting)))));
+
             page.Children.Add(Group(
                 Row("Frost", "How blurry things behind the glass look.", Slider(0, 2, Settings.GlassFrost, "0.00", v => Settings.GlassFrost = v)),
                 Row("Tint", "Higher is easier to read, lower is clearer glass.", Slider(0, 1.6, Settings.GlassTint, "0.00", v => Settings.GlassTint = v)),
@@ -743,6 +741,20 @@ namespace MacLook
                     Changed();
                     BuildPage();
                 }))));
+        }
+
+        private void ScreenSaverPage()
+        {
+            page.Children.Add(Group(
+                Row("Style", "Aerial: a slow flight over mountains with a big clock. Retro: crisp 1-bit vector lines.",
+                    Segmented(new[] { "Aerial", "Retro" }, new[] { "aerial", "retro" }, Settings.ScreenSaverStyle, v => Settings.ScreenSaverStyle = v)),
+                Row("Lighting", "Auto follows the time of day.",
+                    Segmented(new[] { "Auto", "Morning", "Day", "Evening", "Night" }, new[] { "auto", "morning", "day", "evening", "night" }, Settings.ScreenSaverLighting, v => Settings.ScreenSaverLighting = v)),
+                Row("Start after", "Minutes without using the mouse or keyboard (0 = never). It's a screen saver, not a lock: use Lock Screen in the Apple menu to lock.",
+                    Slider(0, 60, Settings.ScreenSaverMinutes, "0", v => Settings.ScreenSaverMinutes = (int)Math.Round(v))),
+                Row("Preview", null, Button("Preview", () => ScreenSaver.Preview(Settings.ScreenSaverStyle, Settings.ScreenSaverLighting)))));
+            page.Children.Add(Group(
+                Row("Start it now", "Also in the Apple menu and Control Center.", Button("Start", () => Launcher.Later(250, ScreenSaver.Show)))));
         }
 
         private void IconsPage()
@@ -763,7 +775,7 @@ namespace MacLook
                     Toggle(Settings.GrayInactiveButtons, v => { Settings.GrayInactiveButtons = v; WindowButtons.Refresh(); })),
                 Row("Animate windows", "Genie effect when a window minimizes into the Dock, and a fade when it closes.",
                     Toggle(Settings.AnimateWindows, v => Settings.AnimateWindows = v)),
-                Row("Tile windows at screen edges", "Drag a window to the left or right edge (or the top) to fill that part of the screen, with a glass preview. While on, it replaces Windows' own Snap (including Win+Arrow).",
+                Row("Tile windows at screen edges", "Drag a window to the left or right edge (or the top) to fill that part of the screen, with a glass preview. While on, Windows' own drag-to-edge snapping is paused; Win+Arrow and Snap layouts keep working.",
                     Toggle(Settings.TilingPreview, v => Settings.TilingPreview = v)),
                 Row("Springy window release", "A window you fling across the screen settles with a small spring.",
                     Toggle(Settings.WindowSpring, v => Settings.WindowSpring = v)),

@@ -28,6 +28,7 @@ namespace MacLook
 
         public static void Set(IntPtr hwnd, uint edge, int thicknessPx)
         {
+            if (Program.Headless) return;   // self-test: never reserve space on the real screen
             if (thicknessPx <= 0) { Remove(hwnd); return; }
             var d = Data(hwnd);
             if (!registered.Contains(hwnd))
@@ -101,6 +102,7 @@ namespace MacLook
 
         public static void Hide()
         {
+            if (Program.Headless) return;   // self-test: never touch the real taskbar
             if (Native.FindWindow(TrayClass, null) == IntPtr.Zero) return;
             if (!File.Exists(StateFile))
             {
@@ -158,6 +160,7 @@ namespace MacLook
 
         public static void Restore()
         {
+            if (Program.Headless) return;
             Hidden = false;
             if (showHook != IntPtr.Zero) { Native.UnhookWinEvent(showHook); showHook = IntPtr.Zero; }
             foreach (var h in TrayWindows())
@@ -201,6 +204,117 @@ namespace MacLook
 
     internal static class Wallpaper
     {
+        /// <summary>An app that draws the desktop background itself (Wallpaper Engine, Lively Wallpaper...).</summary>
+        internal class LiveApp
+        {
+            public string Name, Exe, Preview;   // Preview: a picture of the current wallpaper, if the app keeps one
+        }
+
+        private static readonly string[] KnownLiveProcesses = { "wallpaper64", "wallpaper32", "Lively", "livelywpf" };
+
+        /// <summary>
+        /// The app drawing the wallpaper right now, or null when Windows' own wallpaper is what you see.
+        /// Any app counts: it's whichever non-Explorer window fills the screen behind the desktop icons
+        /// (where live-wallpaper apps attach). Known apps are also recognised by process, which works from
+        /// any desktop (e.g. the self-test's hidden one).
+        /// </summary>
+        public static LiveApp DetectLive()
+        {
+            try
+            {
+                uint pid = BackgroundWindowProcess();
+                System.Diagnostics.Process p = null;
+                if (pid != 0) { try { p = System.Diagnostics.Process.GetProcessById((int)pid); } catch { } }
+                if (p == null)
+                    foreach (var name in KnownLiveProcesses)
+                    {
+                        var found = System.Diagnostics.Process.GetProcessesByName(name);
+                        if (found.Length > 0) { p = found[0]; break; }
+                    }
+                if (p == null) return null;
+                var app = new LiveApp { Name = p.ProcessName };
+                try
+                {
+                    app.Exe = p.MainModule.FileName;
+                    string desc = p.MainModule.FileVersionInfo.FileDescription;
+                    if (!string.IsNullOrEmpty(desc)) app.Name = desc;
+                }
+                catch { }
+                if (p.ProcessName.StartsWith("wallpaper", StringComparison.OrdinalIgnoreCase)) { app.Name = "Wallpaper Engine"; app.Preview = WallpaperEnginePreview(app.Exe); }
+                else if (p.ProcessName.StartsWith("lively", StringComparison.OrdinalIgnoreCase)) app.Name = "Lively Wallpaper";
+                return app;
+            }
+            catch (Exception ex) { Program.Log(ex); return null; }
+        }
+
+        /// <summary>Process of a window filling the screen behind the desktop icons that isn't Explorer's (0 if none).</summary>
+        private static uint BackgroundWindowProcess()
+        {
+            var b = System.Windows.Forms.Screen.PrimaryScreen.Bounds;
+            uint result = 0;
+            uint explorer = 0;
+            IntPtr progman = Native.FindWindow("Progman", null);
+            if (progman != IntPtr.Zero) Native.GetWindowThreadProcessId(progman, out explorer);
+            Native.EnumWindowsProc check = (h, l) =>
+            {
+                uint pid;
+                Native.GetWindowThreadProcessId(h, out pid);
+                if (pid == 0 || pid == explorer || !Native.IsWindowVisible(h)) return true;
+                Native.RECT r;
+                if (!Native.GetWindowRect(h, out r)) return true;
+                long area = (long)(Math.Min(r.Right, b.Right) - Math.Max(r.Left, b.Left)) * (Math.Min(r.Bottom, b.Bottom) - Math.Max(r.Top, b.Top));
+                if (r.Right > r.Left && area >= (long)b.Width * b.Height * 8 / 10) { result = pid; return false; }
+                return true;
+            };
+            // Live wallpapers attach inside Progman (Windows 11 24H2+) or inside a WorkerW behind the icons.
+            if (progman != IntPtr.Zero) Native.EnumChildWindows(progman, check, IntPtr.Zero);
+            if (result == 0)
+                Native.EnumWindows((h, l) =>
+                {
+                    var cls = new StringBuilder(32);
+                    Native.GetClassName(h, cls, 32);
+                    if (cls.ToString() == "WorkerW") Native.EnumChildWindows(h, check, IntPtr.Zero);
+                    return result == 0;
+                }, IntPtr.Zero);
+            return result;
+        }
+
+        /// <summary>Wallpaper Engine keeps a preview picture in each wallpaper's folder; find the current one's.</summary>
+        private static string WallpaperEnginePreview(string exe)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(exe)) return null;
+                string config = Path.Combine(Path.GetDirectoryName(exe), "config.json");
+                if (!File.Exists(config)) return null;
+                // Just the first selected wallpaper's "file" (no JSON library in .NET Framework 4 we can rely on).
+                string text = File.ReadAllText(config);
+                int sel = text.IndexOf("\"selectedwallpapers\"", StringComparison.Ordinal);
+                if (sel < 0) return null;
+                var m = System.Text.RegularExpressions.Regex.Match(text.Substring(sel), "\"file\"\\s*:\\s*\"([^\"]+)\"");
+                if (!m.Success) return null;
+                string folder = Path.GetDirectoryName(m.Groups[1].Value.Replace("\\\\", "\\").Replace('/', '\\'));
+                string project = Path.Combine(folder, "project.json");
+                if (!File.Exists(project)) return null;
+                var pm = System.Text.RegularExpressions.Regex.Match(File.ReadAllText(project), "\"preview\"\\s*:\\s*\"([^\"]+)\"");
+                string preview = pm.Success ? Path.Combine(folder, pm.Groups[1].Value) : null;
+                return preview != null && File.Exists(preview) ? preview : null;
+            }
+            catch { return null; }
+        }
+
+        /// <summary>A picture of what the wallpaper looks like: a live app's preview, else Windows' wallpaper file.</summary>
+        public static string CurrentImagePath()
+        {
+            var live = DetectLive();
+            if (live != null && live.Preview != null) return live.Preview;
+            string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), @"Microsoft\Windows\Themes\TranscodedWallpaper");
+            if (File.Exists(path)) return path;
+            var sb = new StringBuilder(1024);
+            Native.SystemParametersInfoGet(Native.SPI_GETDESKWALLPAPER, (uint)sb.Capacity, sb, 0);
+            return File.Exists(sb.ToString()) ? sb.ToString() : null;
+        }
+
         public static void SetMacStyle()
         {
             var b = System.Windows.Forms.Screen.PrimaryScreen.Bounds;

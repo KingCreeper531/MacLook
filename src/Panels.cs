@@ -482,7 +482,12 @@ namespace MacLook
             var row = new DockPanel();
             circle.Margin = new Thickness(0, 0, 9, 0);
             row.Children.Add(circle);
-            row.Children.Add(Label(title, 13, true));
+            // Long names ("Screen Mirroring") wrap onto two lines like macOS instead of being cut off.
+            var l = Label(title, 13, true);
+            l.TextTrimming = TextTrimming.None;
+            l.TextWrapping = TextWrapping.Wrap;
+            l.LineHeight = 15;
+            row.Children.Add(l);
             return row;
         }
 

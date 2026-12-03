@@ -224,11 +224,20 @@ namespace MacLook
         // ------------------------------------------------------------------ wallpaper
         private void WallpaperPage()
         {
+            var live = Wallpaper.DetectLive();
             var preview = new Border { CornerRadius = new CornerRadius(12), Height = 210, Margin = new Thickness(0, 0, 0, 14), ClipToBounds = true };
             preview.SetResourceReference(Border.BackgroundProperty, "ModuleBg");
             var img = CurrentWallpaper();
             if (img != null) preview.Background = new ImageBrush(img) { Stretch = Stretch.UniformToFill };
             page.Children.Add(preview);
+            if (live != null)
+            {
+                // A live-wallpaper app draws over Windows' wallpaper: say so, instead of offering changes that won't show.
+                page.Children.Add(Group(
+                    Row("Your wallpaper comes from " + live.Name, "It draws over Windows' own wallpaper, so the pictures below only show if you pause or quit it.",
+                        string.IsNullOrEmpty(live.Exe) ? null : Button("Open " + live.Name, () => Launcher.Open(live.Exe)))));
+                page.Children.Add(Caption("Windows wallpaper"));
+            }
             page.Children.Add(Group(
                 Row("Choose a picture", "Any photo on your PC.", Button("Choose…", () =>
                 {
@@ -255,28 +264,22 @@ namespace MacLook
 
         private const int WallpaperSettleMs = 600;
 
+        /// <summary>What the background looks like: a live-wallpaper app's preview, or Windows' wallpaper.</summary>
         private static BitmapSource CurrentWallpaper()
         {
             try
             {
-                string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), @"Microsoft\Windows\Themes\TranscodedWallpaper");
-                if (!File.Exists(path))
-                {
-                    var sb = new System.Text.StringBuilder(1024);
-                    Native.SystemParametersInfoGet(Native.SPI_GETDESKWALLPAPER, (uint)sb.Capacity, sb, 0);
-                    path = sb.ToString();
-                }
-                if (!File.Exists(path)) return null;
+                string path = Wallpaper.CurrentImagePath();
+                if (path == null || !File.Exists(path)) return null;
                 var bi = new BitmapImage();
                 bi.BeginInit();
                 bi.CacheOption = BitmapCacheOption.OnLoad;
-                bi.CreateOptions = BitmapCreateOptions.IgnoreImageCache;
                 bi.DecodePixelWidth = 900;
                 using (var fs = File.OpenRead(path)) { bi.StreamSource = fs; bi.EndInit(); }
                 bi.Freeze();
                 return bi;
             }
-            catch { return null; }
+            catch (Exception ex) { Program.Log("Wallpaper preview: " + ex); return null; }
         }
 
         // ------------------------------------------------------------------ power

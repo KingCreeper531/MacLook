@@ -189,6 +189,58 @@ namespace MacLook
     </Setter>
   </Style>
 
+  <!-- macOS-style scroll bars: no arrows or track, just a slim rounded thumb that firms up under the pointer. -->
+  <Style x:Key='MacThumb' TargetType='{x:Type Thumb}'>
+    <Setter Property='OverridesDefaultStyle' Value='True'/>
+    <Setter Property='Template'>
+      <Setter.Value>
+        <ControlTemplate TargetType='{x:Type Thumb}'>
+          <Border x:Name='T' CornerRadius='3.5' Background='#59808080'/>
+          <ControlTemplate.Triggers>
+            <Trigger Property='IsMouseOver' Value='True'><Setter TargetName='T' Property='Background' Value='#99808080'/></Trigger>
+            <Trigger Property='IsDragging' Value='True'><Setter TargetName='T' Property='Background' Value='#B3808080'/></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+  <Style TargetType='{x:Type ScrollBar}'>
+    <Setter Property='OverridesDefaultStyle' Value='True'/>
+    <Setter Property='Background' Value='Transparent'/>
+    <Setter Property='Width' Value='11'/>
+    <Setter Property='MinWidth' Value='11'/>
+    <Setter Property='Template'>
+      <Setter.Value>
+        <ControlTemplate TargetType='{x:Type ScrollBar}'>
+          <Grid Background='Transparent'>
+            <Track x:Name='PART_Track' IsDirectionReversed='True'>
+              <Track.Thumb><Thumb Style='{StaticResource MacThumb}' Margin='2,2,2,2'/></Track.Thumb>
+            </Track>
+          </Grid>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+    <Style.Triggers>
+      <Trigger Property='Orientation' Value='Horizontal'>
+        <Setter Property='Width' Value='Auto'/>
+        <Setter Property='MinWidth' Value='0'/>
+        <Setter Property='Height' Value='11'/>
+        <Setter Property='MinHeight' Value='11'/>
+        <Setter Property='Template'>
+          <Setter.Value>
+            <ControlTemplate TargetType='{x:Type ScrollBar}'>
+              <Grid Background='Transparent'>
+                <Track x:Name='PART_Track' IsDirectionReversed='False'>
+                  <Track.Thumb><Thumb Style='{StaticResource MacThumb}' Margin='2,2,2,2'/></Track.Thumb>
+                </Track>
+              </Grid>
+            </ControlTemplate>
+          </Setter.Value>
+        </Setter>
+      </Trigger>
+    </Style.Triggers>
+  </Style>
+
   <Style x:Key='{x:Static MenuItem.SeparatorStyleKey}' TargetType='{x:Type Separator}'>
     <Setter Property='OverridesDefaultStyle' Value='True'/>
     <Setter Property='Template'>

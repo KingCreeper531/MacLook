@@ -79,10 +79,85 @@ namespace MacLook
             return CaptureRegion(b.Left, b.Top, b.Width, b.Height);
         }
 
+        /// <summary>
+        /// Self-test only: every "screen grab" returns a made-up colourful picture instead, so test renders of
+        /// the glass never contain what is really on the user's screen.
+        /// </summary>
+        public static bool TestPattern;
+
+        /// <summary>
+        /// Held for every screen grab, and by LiveGlass while it briefly hides a bar from capture, so no grab
+        /// of Mac Look's own (screenshots, panel backdrops) ever catches the bars hidden.
+        /// </summary>
+        public static readonly object Gate = new object();
+
+        /// <summary>Self-test only: an image file used as the "screen" (e.g. the user's wallpaper), filling the main screen.</summary>
+        public static string TestBackdrop;
+        private static Pix backdrop;
+
+        private static Pix Backdrop()
+        {
+            if (backdrop != null || string.IsNullOrEmpty(TestBackdrop)) return backdrop;
+            try
+            {
+                var b = System.Windows.Forms.Screen.PrimaryScreen.Bounds;
+                using (var img = System.Drawing.Image.FromFile(TestBackdrop))
+                using (var bmp = new System.Drawing.Bitmap(b.Width, b.Height, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+                {
+                    using (var g = System.Drawing.Graphics.FromImage(bmp))
+                    {
+                        // "Fill", like Windows draws wallpapers: cover the screen, crop the overflow.
+                        double k = Math.Max(b.Width / (double)img.Width, b.Height / (double)img.Height);
+                        int dw = (int)Math.Ceiling(img.Width * k), dh = (int)Math.Ceiling(img.Height * k);
+                        g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                        g.DrawImage(img, (b.Width - dw) / 2, (b.Height - dh) / 2, dw, dh);
+                    }
+                    var data = bmp.LockBits(new System.Drawing.Rectangle(0, 0, b.Width, b.Height), System.Drawing.Imaging.ImageLockMode.ReadOnly, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+                    var d = new int[b.Width * b.Height];
+                    try { Marshal.Copy(data.Scan0, d, 0, d.Length); } finally { bmp.UnlockBits(data); }
+                    backdrop = new Pix { X = b.Left, Y = b.Top, W = b.Width, H = b.Height, D = d };
+                }
+            }
+            catch (Exception ex) { Program.Log(ex); TestBackdrop = null; }
+            return backdrop;
+        }
+
+        private static Pix Pattern(int x, int y, int w, int h)
+        {
+            var px = new int[w * h];
+            var bd = Backdrop();
+            if (bd != null)
+            {
+                for (int j = 0; j < h; j++)
+                {
+                    int sy = Math.Max(0, Math.Min(bd.H - 1, y + j - bd.Y)) * bd.W;
+                    for (int i = 0; i < w; i++) px[j * w + i] = bd.D[sy + Math.Max(0, Math.Min(bd.W - 1, x + i - bd.X))];
+                }
+                return new Pix { X = x, Y = y, W = w, H = h, D = px };
+            }
+            for (int j = 0; j < h; j++)
+                for (int i = 0; i < w; i++)
+                {
+                    int sx = x + i, sy = y + j;
+                    // Soft diagonal colour bands with crisp stripes, so blur and refraction both show.
+                    double t = (sx * 0.6 + sy) / 900.0;
+                    int r = (int)(128 + 110 * Math.Sin(t * 6.28)), g = (int)(128 + 110 * Math.Sin(t * 6.28 + 2.1)), b = (int)(128 + 110 * Math.Sin(t * 6.28 + 4.2));
+                    if (((sx / 40) + (sy / 40)) % 7 == 0) { r = 250; g = 250; b = 250; }
+                    px[j * w + i] = unchecked((int)0xFF000000) | (r << 16) | (g << 8) | b;
+                }
+            return new Pix { X = x, Y = y, W = w, H = h, D = px };
+        }
+
         /// <summary>A screen rectangle, or null if it is empty or can't be read (e.g. while the secure desktop is up).</summary>
         public static Pix CaptureRegion(int x, int y, int w, int h)
         {
             if (w <= 0 || h <= 0) return null;
+            if (TestPattern) return Pattern(x, y, w, h);
+            lock (Gate) return Grab(x, y, w, h);
+        }
+
+        private static Pix Grab(int x, int y, int w, int h)
+        {
             try
             {
                 using (var bmp = new System.Drawing.Bitmap(w, h, System.Drawing.Imaging.PixelFormat.Format32bppArgb))

@@ -44,6 +44,7 @@ namespace MacLook
 
         private const double RowHeight = 46;
         private const double ListHeight = RowHeight * 8 + 22;   // eight rows plus a section header
+        private const double HeaderHeight = 22, EmptyHeight = RowHeight * 3, MinListHeight = RowHeight * 2;
         private const double DimTab = 0.55;
         private const double SlideBy = 56;                      // how far the lists travel when the tab changes
         private const double OpenScale = 0.955;                 // on top of GlassPanel's own 0.96: about 0.92 overall
@@ -618,6 +619,9 @@ namespace MacLook
                 panel.Children.Add(row);
             }
             if (list.Count == 0 && empty != null) panel.Children.Add(EmptyState(empty));
+            // Fit the results, like macOS (up to eight rows, then it scrolls), instead of a big empty box.
+            double fit = list.Count == 0 ? EmptyHeight : (header != null ? HeaderHeight : 0) + list.Count * RowHeight + 4;
+            listHost.Height = Math.Max(MinListHeight, Math.Min(ListHeight, fit));
             var next = new ScrollViewer
             {
                 Content = panel, Focusable = false, CanContentScroll = false,
@@ -676,7 +680,7 @@ namespace MacLook
                 HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(40, 0, 40, 0)
             };
             t.SetResourceReference(TextBlock.ForegroundProperty, "SpotFg");
-            return new Grid { Height = ListHeight, Children = { t } };
+            return new Grid { Height = EmptyHeight, Children = { t } };
         }
 
         private Border Row(Result r, int index)
