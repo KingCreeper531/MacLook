@@ -130,6 +130,7 @@ namespace MacLook
             report.Add("Storm Central installed: " + StormCentral.Installed + ", location found: " + (sc != null) + (sc != null ? " (" + (sc.Gps ? "GPS" : "picked") + ", " + (sc.Celsius ? "C" : "F") + ")" : ""));
             report.Add("Claude app installed: " + ClaudeWidget.Installed + ", Ollama installed: " + OllamaWidget.Installed);
             Forecast parsed = ParseSavedWeather();
+            LocalAiAdvice();
             WeatherService.Fake = FakeWeather(2, true, false);
             Step(2500, () => { Settings.WidgetsSeeded = false; Widgets.Start(); });
             Step(1500, () =>
@@ -151,6 +152,20 @@ namespace MacLook
                 Widgets.Add("app", "s", a == null ? "" : a.Key);
             });
             Step(900, () => { var w = Widgets.Placed.Last(); Shot(w.Window, "widget-app-s"); });
+            // A region whose weeks start on Monday (most of Europe): the calendar follows it.
+            Step(10, () =>
+            {
+                report.Add("region: weeks start " + Region.FirstDay + ", week " + Region.Week(DateTime.Today) + ", 24-hour clock " + Settings.Clock24h);
+                Region.TestFirstDay = DayOfWeek.Monday;
+                Widgets.DataChanged(Widgets.Placed.First(x => x.Kind == "calendar" && x.Size == "l"), true);
+            });
+            Step(900, () =>
+            {
+                Shot(Widgets.Placed.First(x => x.Kind == "calendar" && x.Size == "l").Window, "calendar-monday-first");
+                report.Add("  monday-first: week " + Region.Week(DateTime.Today) + ", letters " + string.Join("", Region.Letters()));
+                Region.TestFirstDay = null;
+                Widgets.DataChanged(Widgets.Placed.First(x => x.Kind == "calendar" && x.Size == "l"), true);
+            });
             // Weather with no place yet: the city box.
             Step(300, () => Widgets.Add("weather", "m", "-"));
             Step(900, () => { var w = Widgets.Placed.Last(); Shot(w.Window, "weather-no-place"); Widgets.Remove(w); });
@@ -203,6 +218,46 @@ namespace MacLook
                 Shot(Widgets.Placed.First(x => x.Kind == "ollama" && x.Size == "l").Window, "widget-ollama-answer");
                 Shot(Widgets.Placed.First(x => x.Kind == "ai").Window, "widget-ai-after");
             });
+            // Local AI, step by step: no Ollama, Ollama stopped, no model yet, then the download (faked) with a
+            // question waiting for it, and the advice again from the menu.
+            foreach (var stv in new[] { "missing", "stopped", "nomodels" })
+            {
+                var st = stv;
+                Step(10, () =>
+                {
+                    OllamaWidget.TestState = st;
+                    OllamaWidget.TestModels = new List<string>();
+                    foreach (var w in Widgets.Placed.Where(x => x.Kind == "ollama")) Widgets.DataChanged(w, true);
+                });
+                Step(900, () =>
+                {
+                    Shot(Widgets.Placed.First(x => x.Kind == "ollama" && x.Size == "l").Window, "localai-" + st + "-l");
+                    Shot(Widgets.Placed.First(x => x.Kind == "ollama" && x.Size == "m").Window, "localai-" + st + "-m");
+                });
+            }
+            Step(10, () =>
+            {
+                var ol = Widgets.Placed.First(x => x.Kind == "ollama" && x.Size == "l");
+                var pick = ModelAdvice.For(Hardware.Current);
+                OllamaWidget.AskIn(ol, "What can you do offline?");
+                OllamaWidget.TestState = "ready";
+                OllamaWidget.TestModels = new List<string> { pick.Tag };
+                Click(ol.Window, "Download " + pick.Name);
+            });
+            Step(350, () => Shot(Widgets.Placed.First(x => x.Kind == "ollama" && x.Size == "l").Window, "localai-downloading"));
+            Step(1500, () =>
+            {
+                var ol = Widgets.Placed.First(x => x.Kind == "ollama" && x.Size == "l");
+                Shot(ol.Window, "localai-ready-answer");
+                report.Add("  local ai model after download: " + ol.Data + ", waiting question answered: " + All<TextBlock>(ol.Window).Any(t => t.Text.StartsWith("You asked: What can you do offline?")));
+                OllamaWidget.ShowAdvice(ol);
+            });
+            Step(900, () => Shot(Widgets.Placed.First(x => x.Kind == "ollama" && x.Size == "l").Window, "localai-advice"));
+            Step(10, () =>
+            {
+                OllamaWidget.TestState = null; OllamaWidget.TestModels = null;
+                foreach (var w in Widgets.Placed.Where(x => x.Kind == "ollama")) Widgets.DataChanged(w, true);
+            });
             // An app comes to the front: they fade back. Then the desktop is clicked: they come up.
             Step(10, () => Widgets.SetDimmed(true));
             Step(700, () => { var w = Widgets.Placed.First(); Shot(w.Window, "widget-faded"); report.Add("  faded opacity: " + w.Window.Opacity.ToString("0.00")); });
@@ -250,12 +305,15 @@ namespace MacLook
                            "; gallery offers " + string.Join(", ", Widgets.Kinds.Where(k => k.Available).Select(k => k.Id)));
                 var wx = Widgets.Placed.FirstOrDefault(x => x.Kind == "weather");
                 if (wx != null) Shot(wx.Window, "weather-without-storm-central");
+                Gallery.Show("ollama");
                 Widgets.Add("claude", "m");
             });
             Step(900, () =>
             {
                 var c = Widgets.Placed.Last();
                 Shot(c.Window, "claude-without-app");
+                Shot(Gallery.Window, "gallery-local-ai-without-ollama");
+                Gallery.Close();
                 TypeInto(c.Window, "Hello there");
                 Click(c.Window, "Claude Code");
             });
@@ -318,6 +376,41 @@ namespace MacLook
             catch (Exception ex) { report.Add("weather parsing FAILED: " + ex.GetType().Name + ": " + ex.Message); errors.Add(ex.ToString()); }
             finally { WeatherService.Download = keep; }
             return last;
+        }
+
+        /// <summary>
+        /// The Local AI advice: for this PC, and for a range of other PCs, so it's right for everybody, not just here.
+        /// </summary>
+        private static void LocalAiAdvice()
+        {
+            var pc = Hardware.Current;
+            var me = ModelAdvice.For(pc);
+            report.Add("local ai, this PC: " + string.Join(", ", pc.Gpus.Select(g => g.Name + " " + ModelAdvice.Gb(g.Gb) + (g.Usable ? " (usable)" : " (" + g.Note + ")")).ToArray()) +
+                       "; memory " + ModelAdvice.Gb(pc.RamGb) + "; free " + (pc.FreeGb >= 0 ? ModelAdvice.Gb(pc.FreeGb) + " on " + pc.Drive : "?") +
+                       " -> " + me.Tag + (me.OnGpu ? " on the GPU" : " on the CPU") + (me.Warning != null ? " [" + me.Warning + "]" : ""));
+            var samples = new[]
+            {
+                new object[] { "laptop, Intel graphics, 8 GB",        8,  500, new[] { "Intel(R) UHD Graphics 620|0.1" } },
+                new object[] { "office PC, Intel Iris Xe, 16 GB",     16, 300, new[] { "Intel(R) Iris(R) Xe Graphics|0.1" } },
+                new object[] { "laptop, AMD built-in, 16 GB",         16, 300, new[] { "AMD Radeon(TM) Graphics|0.5" } },
+                new object[] { "tablet, 4 GB",                        4,  40,  new string[0] },
+                new object[] { "old PC, GTX 1050 2 GB, 8 GB",         8,  200, new[] { "NVIDIA GeForce GTX 1050|2" } },
+                new object[] { "GTX 1660 Super 6 GB, 16 GB",          16, 200, new[] { "NVIDIA GeForce GTX 1660 SUPER|6" } },
+                new object[] { "RTX 3060 12 GB, 16 GB",               16, 400, new[] { "NVIDIA GeForce RTX 3060|12" } },
+                new object[] { "RX 580 8 GB, 16 GB",                  16, 400, new[] { "Radeon RX 580 Series|8" } },
+                new object[] { "RX 7800 XT 16 GB, 32 GB",             32, 900, new[] { "AMD Radeon RX 7800 XT|16" } },
+                new object[] { "RTX 4090 24 GB + Intel, 64 GB",       64, 2000, new[] { "Intel(R) UHD Graphics 770|0.1", "NVIDIA GeForce RTX 4090|24" } },
+                new object[] { "workstation, no GPU, 64 GB",          64, 900, new[] { "Microsoft Basic Display Adapter|0" } },
+                new object[] { "RTX 4070 12 GB, 32 GB, 4 GB free",    32, 4,   new[] { "NVIDIA GeForce RTX 4070|12" } },
+            };
+            foreach (var smp in samples)
+            {
+                var p = new PcInfo { RamGb = (int)smp[1], FreeGb = (int)smp[2], Drive = "C:" };
+                foreach (var g in (string[])smp[3]) { var bits = g.Split('|'); p.Gpus.Add(Hardware.Classify(bits[0], double.Parse(bits[1], System.Globalization.CultureInfo.InvariantCulture))); }
+                var a = ModelAdvice.For(p);
+                report.Add(string.Format("  {0,-36} -> {1,-11} {2} {3}", (string)smp[0], a.Tag, a.OnGpu ? "GPU" : "CPU", a.Warning != null ? "[" + a.Warning + "]" : ""));
+                report.Add("      " + a.Why);
+            }
         }
 
         private static Forecast FakeWeather(int code, bool day, bool warning)

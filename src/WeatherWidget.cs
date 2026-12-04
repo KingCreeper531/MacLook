@@ -174,7 +174,7 @@ namespace MacLook
             {
                 DateTime t;
                 if (!DateTime.TryParse((string)ht[i], ci, DateTimeStyles.None, out t)) continue;
-                f.Hours.Add(new Forecast.Hour { Label = f.Hours.Count == 0 ? "Now" : t.ToString("htt", ci).ToUpperInvariant(), Temp = Num(htemp[i]), Code = (int)Num(hcode[i]), Day = Num(hday[i]) > 0 });
+                f.Hours.Add(new Forecast.Hour { Label = f.Hours.Count == 0 ? "Now" : (Settings.Clock24h ? t.ToString("HH", ci) : t.ToString("htt", ci).ToUpperInvariant()), Temp = Num(htemp[i]), Code = (int)Num(hcode[i]), Day = Num(hday[i]) > 0 });
             }
             var dd = (Dictionary<string, object>)d["daily"];
             var dt = (ArrayList)dd["time"];

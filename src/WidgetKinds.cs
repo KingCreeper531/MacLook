@@ -179,6 +179,35 @@ namespace MacLook
     }
 
     /// <summary>Today's date (small), with the month beside it (medium), or the whole month (large).</summary>
+    /// <summary>
+    /// The calendar conventions of the PC's region (Windows' Region settings): which day a week starts on and how
+    /// weeks are numbered. Sunday and US week numbers in the US, Monday and ISO weeks in most of Europe, and so on.
+    /// </summary>
+    internal static class Region
+    {
+        /// <summary>Self-test: pretend the region starts weeks on this day.</summary>
+        internal static DayOfWeek? TestFirstDay;
+
+        public static DayOfWeek FirstDay { get { return TestFirstDay ?? CultureInfo.CurrentCulture.DateTimeFormat.FirstDayOfWeek; } }
+
+        /// <summary>One-letter weekday names in the order the region's week runs.</summary>
+        public static string[] Letters()
+        {
+            var l = new[] { "S", "M", "T", "W", "T", "F", "S" };
+            return Enumerable.Range(0, 7).Select(i => l[((int)FirstDay + i) % 7]).ToArray();
+        }
+
+        /// <summary>Empty cells before day 1 of the month.</summary>
+        public static int Offset(DateTime firstOfMonth) { return ((int)firstOfMonth.DayOfWeek - (int)FirstDay + 7) % 7; }
+
+        public static int Week(DateTime d)
+        {
+            var f = CultureInfo.CurrentCulture.DateTimeFormat;
+            var rule = TestFirstDay.HasValue ? (TestFirstDay == DayOfWeek.Monday ? CalendarWeekRule.FirstFourDayWeek : CalendarWeekRule.FirstDay) : f.CalendarWeekRule;
+            return CultureInfo.InvariantCulture.Calendar.GetWeekOfYear(d, rule, FirstDay);
+        }
+    }
+
     internal class CalendarWidget : WidgetKind
     {
         public override string Id { get { return "calendar"; } }
@@ -222,7 +251,7 @@ namespace MacLook
             g.Children.Add(Today(now, 58));
             var foot = new StackPanel { VerticalAlignment = VerticalAlignment.Bottom };
             foot.Children.Add(W.Text(now.ToString("MMMM", Ci), 13, FontWeights.SemiBold));
-            foot.Children.Add(W.Text("Week " + Ci.Calendar.GetWeekOfYear(now, CalendarWeekRule.FirstDay, DayOfWeek.Sunday), 12, FontWeights.Normal, 0.6));
+            foot.Children.Add(W.Text("Week " + Region.Week(now), 12, FontWeights.Normal, 0.6));
             g.Children.Add(foot);
             return g;
         }
@@ -234,7 +263,7 @@ namespace MacLook
             g.ColumnDefinitions.Add(new ColumnDefinition());
             var left = new Grid();
             left.Children.Add(Today(now, 58));
-            var foot = W.Text("Week " + Ci.Calendar.GetWeekOfYear(now, CalendarWeekRule.FirstDay, DayOfWeek.Sunday), 12, FontWeights.Normal, 0.6);
+            var foot = W.Text("Week " + Region.Week(now), 12, FontWeights.Normal, 0.6);
             foot.VerticalAlignment = VerticalAlignment.Bottom;
             left.Children.Add(foot);
             g.Children.Add(left);
@@ -278,11 +307,11 @@ namespace MacLook
             var letters = fill ? new UniformGrid { Columns = 7, Rows = 1 } : grid;
             if (fill)
             {
-                grid.Rows = ((int)new DateTime(now.Year, now.Month, 1).DayOfWeek + DateTime.DaysInMonth(now.Year, now.Month) + 6) / 7;
+                grid.Rows = (Region.Offset(new DateTime(now.Year, now.Month, 1)) + DateTime.DaysInMonth(now.Year, now.Month) + 6) / 7;
                 DockPanel.SetDock(letters, Dock.Top);
                 st.Children.Add(letters);
             }
-            foreach (var w in new[] { "S", "M", "T", "W", "T", "F", "S" })
+            foreach (var w in Region.Letters())
             {
                 var t = W.Text(w, font - 1, FontWeights.SemiBold, 0.5);
                 t.HorizontalAlignment = HorizontalAlignment.Center;
@@ -290,7 +319,7 @@ namespace MacLook
                 letters.Children.Add(t);
             }
             var first = new DateTime(now.Year, now.Month, 1);
-            for (int i = 0; i < (int)first.DayOfWeek; i++) grid.Children.Add(new Border());
+            for (int i = 0; i < Region.Offset(first); i++) grid.Children.Add(new Border());
             int days = DateTime.DaysInMonth(now.Year, now.Month);
             for (int d = 1; d <= days; d++)
             {

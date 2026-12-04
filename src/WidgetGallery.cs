@@ -135,7 +135,7 @@ namespace MacLook
             head.Children.Add(d);
             if (!k.Available)
             {
-                var na = W.Text(k.Id == "ollama" ? "Install Ollama (ollama.com) to use this widget." : "Not available on this PC.", 12, FontWeights.SemiBold, 0.8);
+                var na = W.Text("Not available on this PC.", 12, FontWeights.SemiBold, 0.8);
                 na.Margin = new Thickness(0, 6, 0, 0);
                 head.Children.Add(na);
             }

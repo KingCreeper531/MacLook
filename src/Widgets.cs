@@ -153,7 +153,7 @@ namespace MacLook
         private static void TickAll()
         {
             // Widgets start before the app list has loaded; once it has, draw them again with the apps' own icons.
-            if (!appsSeen && AppCatalog.Loaded) { appsSeen = true; foreach (var w in Placed) if (w.Window != null && w.Window.IsVisible && (w.Kind == "claude" || w.Kind == "ai" || w.Kind == "ollama" || w.Kind == "app")) w.Window.Rebuild(); }
+            if (!appsSeen && AppCatalog.Loaded) { appsSeen = true; foreach (var w in Placed) if (w.Window != null && w.Window.IsVisible && (w.Kind == "claude" || w.Kind == "ai" || w.Kind == "app")) w.Window.Rebuild(); }
             foreach (var w in Placed)
                 if (w.Window != null && w.Window.IsVisible) w.Window.Tick();
             if (Gallery.IsOpen) Gallery.Tick();

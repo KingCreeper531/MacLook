@@ -216,7 +216,7 @@ namespace MacLook
         public static bool ShowSound = true;
         public static bool ClockDay = true;
         public static bool ClockDate = true;
-        public static bool Clock24h = false;
+        public static bool Clock24h = System.Globalization.CultureInfo.CurrentCulture.DateTimeFormat.ShortTimePattern.Contains("H");   // starts as Windows' Region setting
         public static bool ClockSeconds = false;
         // Appearance
         public static string ThemeMode = "auto";      // auto | light | dark

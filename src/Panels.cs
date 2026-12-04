@@ -690,14 +690,14 @@ namespace MacLook
             head.Margin = new Thickness(4, 0, 0, 8);
             st.Children.Add(head);
             var grid = new UniformGrid { Columns = 7 };
-            foreach (var w in new[] { "S", "M", "T", "W", "T", "F", "S" })
+            foreach (var w in Region.Letters())
             {
                 var t = Label(w, 11, true, 0.5);
                 t.HorizontalAlignment = HorizontalAlignment.Center;
                 grid.Children.Add(t);
             }
             var first = new DateTime(now.Year, now.Month, 1);
-            for (int i = 0; i < (int)first.DayOfWeek; i++) grid.Children.Add(new Border());
+            for (int i = 0; i < Region.Offset(first); i++) grid.Children.Add(new Border());
             int days = DateTime.DaysInMonth(now.Year, now.Month);
             for (int dd = 1; dd <= days; dd++)
             {
