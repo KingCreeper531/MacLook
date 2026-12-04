@@ -92,6 +92,8 @@ namespace MacLook
         private static DispatcherTimer ticker;
         private static bool started, dimmed;
         public static bool Raised;   // the desktop has the focus: widgets may sit above the desktop's own window
+        /// <summary>An app is in front (whether or not widgets fade for it): anything that moves on its own can rest.</summary>
+        public static bool AppInFront { get; internal set; }
 
         static Widgets()
         {
@@ -329,6 +331,7 @@ namespace MacLook
             string cls = Native.GetClass(fg);
             bool desktop = cls == "Progman" || cls == "WorkerW";
             Raised = desktop;
+            AppInFront = !desktop;
             SetDimmed(!desktop && Settings.WidgetsDim);
             foreach (var w in Placed)
                 if (w.Window != null && w.Window.IsVisible) w.Window.Restack();

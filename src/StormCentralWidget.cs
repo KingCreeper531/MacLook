@@ -468,6 +468,9 @@ namespace MacLook
 
         private static StormCentral.Place PlaceOf(WidgetSpec spec) { return WeatherWidget.PlaceFor(new WidgetSpec { Kind = spec.Kind, Size = spec.Size, Data = PlaceData(spec) }); }
 
+        /// <summary>A city typed into the widget: it becomes the place, and the tab you picked stays.</summary>
+        internal static void KeepCity(WidgetSpec spec, string place) { Keep(spec, TabOf(spec), place); }
+
         private static void Keep(WidgetSpec spec, string tab, string place)
         {
             spec.Data = (tab.Length > 0 ? tab + "@" : "") + place;
@@ -489,6 +492,7 @@ namespace MacLook
             var body = new WidgetBody { Root = host, LightText = true, Background = Card };
             var place = PlaceOf(spec);
             DateTime placeRead = DateTime.Now;
+            int located = DeviceLocation.Version;
             string shown = null;
             Action<bool> draw = null;
             Action<string> choose = tab =>
@@ -499,18 +503,26 @@ namespace MacLook
             };
             draw = force =>
             {
-                if ((DateTime.Now - placeRead).TotalMinutes > 5) { place = PlaceOf(spec); placeRead = DateTime.Now; }
+                // Look for the place again now and then, and as soon as Windows has found (or refused) this PC's location.
+                if ((DateTime.Now - placeRead).TotalMinutes > 5 || located != DeviceLocation.Version)
+                {
+                    place = PlaceOf(spec); placeRead = DateTime.Now; located = DeviceLocation.Version;
+                }
                 var s = StormCentralService.For(place);
                 var f = WeatherService.For(place);
                 string tab = TabOf(spec);
                 if (tab.Length == 0) tab = AutoTab(s);
                 // Draw again when the data or the tab changes, and each minute for the countdowns (but the radar
-                // scope only when its data changes, so its sweep never jumps).
+                // scope only when its data changes, so its sweep never jumps, or when an app comes to the front or
+                // goes, so the sweep rests behind it).
                 string state = (place == null ? "none" : "p") + "|" + tab + "|" + (s == null ? "-" : StormCentralService.Version.ToString(CultureInfo.InvariantCulture)) + "|" +
-                               (f == null ? "-" : WeatherService.Version.ToString(CultureInfo.InvariantCulture)) + "|" + (tab == "radar" ? "" : DateTime.Now.ToString("HHmm", CultureInfo.InvariantCulture));
+                               (f == null ? "-" : WeatherService.Version.ToString(CultureInfo.InvariantCulture)) + "|" +
+                               (tab == "radar" ? (Widgets.AppInFront ? "rest" : "turn") : DateTime.Now.ToString("HHmm", CultureInfo.InvariantCulture));
+                // Asking for a city: only draw it again when there's news about the location, never under your typing.
+                if (place == null) state = "none|" + located;
                 if (state == shown && !force) return;
                 shown = state;
-                if (place == null) { host.Background = null; host.Child = WeatherWidget.NoPlace(spec, preview, "Storm Central"); return; }
+                if (place == null) { host.Background = null; host.Child = WeatherWidget.NoPlace(spec, preview, "Storm Central", city => KeepCity(spec, city)); return; }
                 host.Background = Backdrop(tab, s, f);
                 host.Child = Compose(spec.Size, tab, TabOf(spec).Length == 0, s, f, place, preview, choose);
             };
@@ -552,7 +564,7 @@ namespace MacLook
             menu.Items.Add(show);
             string tab = TabOf(spec);
             if (!string.IsNullOrEmpty(PlaceData(spec)))
-                menu.Items.Add(WidgetWindow.Item(StormCentral.Installed ? "Use Storm Central's Location" : "Choose Another City", () => { Keep(spec, tab, ""); Widgets.DataChanged(spec, true); }));
+                menu.Items.Add(WidgetWindow.Item(StormCentral.Installed ? "Use Storm Central's Location" : "Use My Location", () => { Keep(spec, tab, ""); Widgets.DataChanged(spec, true); }));
             else menu.Items.Add(WidgetWindow.Item("Choose a City…", () => { Keep(spec, tab, "-"); Widgets.DataChanged(spec, true); }));
         }
 
@@ -785,6 +797,9 @@ namespace MacLook
 
         // ---- Radar: a live radar scope ----
 
+        /// <summary>Self-test (--cpu): let the scope turn on the hidden desktop, to see what it costs.</summary>
+        internal static bool AnimateInTest;
+
         private static bool Metric { get { return Settings.TempUnit == "c" || (Settings.TempUnit != "f" && RegionInfo.CurrentRegion.IsMetric); } }
         /// <summary>The scope's reach in the units shown: a round 100 mi, or 150 km.</summary>
         private static double ReachKm { get { return Metric ? 150 : StormCentralService.ScopeKm; } }
@@ -796,7 +811,8 @@ namespace MacLook
         {
             if (s == null) return Note("Getting the storms around you…");
             if (!s.Us) return Note("Storm Central's storm tracking covers the United States.");
-            bool animate = !preview && !Program.Headless;
+            // The beam only turns while you can see the desktop: with an app in front it rests (and costs nothing).
+            bool animate = !preview && !Widgets.AppInFront && (!Program.Headless || AnimateInTest);
             if (size == "s")
             {
                 var scope = Scope(s, 104, false, animate);
