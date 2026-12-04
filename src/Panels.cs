@@ -646,7 +646,7 @@ namespace MacLook
             var day = Label(now.ToString("dddd", ci).ToUpperInvariant(), 12, true);
             day.SetResourceReference(TextBlock.ForegroundProperty, "Red");
             d.Children.Add(day);
-            d.Children.Add(Label(now.ToString("MMMM d", ci), 30, true));
+            d.Children.Add(Label(Region.MonthDay(now, false, ci), 30, true));
             d.Children.Add(Label(Region.Time(now), 15, false, 0.7));
             dateCard.Child = d;
             stack.Children.Add(Spaced(WithShadow(dateCard, 24)));

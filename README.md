@@ -16,7 +16,7 @@ A macOS-style desktop for Windows 11, rendered in liquid glass. One small `.exe`
   - **Clock** (analog or digital, here or any city, or a world clock with the cities you choose), **Calendar**, and **App Shortcut** for any app you like.
 - **Your region, your way**: 12- or 24-hour time, the first day of the week, and °F or °C all start from your Windows region settings and can be changed in System Settings → Menu Bar.
 - **Mission Control** (Ctrl+Alt+Up): every open window as a live thumbnail that flies out from where it really is, with a Spaces strip of your Windows virtual desktops along the top.
-- **Spotlight** (Alt+Space): Apps, Files, Actions and Clipboard tabs, a calculator and web search. Clipboard history stays in memory only and skips passwords that apps mark as private.
+- **Spotlight** (Alt+Space): Apps, Files, Actions and Clipboard tabs, a calculator and web search. Clipboard history stays in memory only and skips passwords that apps mark as private. Programmer leftovers (Python and Node.js consoles, IDLE, manuals, uninstallers, installers) stay out of the results, so it lists real apps.
 - **Control Center** and **Notification Center** with display brightness (laptop screens and DDC/CI monitors), volume, dark mode, Stage Manager, media controls, a calendar and more.
 - **Premium icons**: every app icon on a glossy rounded plate, macOS Tahoe's Clear or Tinted looks, or your own PNG per app (right-click → Change Icon…).
 - **Glass window frames**: frosted title bars and rounded corners on every app window, including File Explorer.
@@ -25,6 +25,7 @@ A macOS-style desktop for Windows 11, rendered in liquid glass. One small `.exe`
 - **Window tiling**: drag a window to the left, right or top edge for a glass preview, let go to fill that part of the screen. Windows' own drag-to-edge snapping is paused while it's on.
 - **Live Activities** in the menu bar for music and timers (right-click the clock), and a **Music mini player** with album-art colours.
 - **Screen Saver**: an Aerial flight over mountains with Morning / Day / Evening / Night lighting, or Retro vector lines. It's a screen saver, not a lock.
+- **Lock Screen**: your wallpaper on Windows' lock screen (a live wallpaper's still too), without Windows' tips and fun facts, and Mac-style fades: locking fades into a Mac lock screen with a big clock, the date and your account picture, and unlocking fades it away into your desktop. Windows' own password box stays (no app may draw over it, which is what keeps it safe). Windows shows its lock screen before Mac Look starts, so the picture stays when you quit; turning it off in Settings or uninstalling puts Windows' own picture and tips back.
 - **Window switcher (Alt+Tab)**: every open window as a live card on a glass panel, with a gliding highlight; let go to zoom into the window you picked. Or a row of app icons, like Command-Tab on a Mac.
 - **Traffic lights**: Mac red / yellow / green buttons over every app's own buttons (or on the left, or off).
 - **System Settings for Windows**: a Mac-style settings app with a searchable sidebar covering Wi-Fi, Bluetooth, Sound, Displays, Wallpaper, Storage, Users, Privacy and more, plus every Mac Look option.

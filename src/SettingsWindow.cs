@@ -354,7 +354,14 @@ namespace MacLook
                 var label = new TextBlock { Text = name, VerticalAlignment = VerticalAlignment.Center };
                 row.Children.Add(label);
                 var item = new Border { CornerRadius = new CornerRadius(7), Padding = new Thickness(6, 5, 6, 5), Margin = new Thickness(0, 1, 0, 1), Child = row, Background = Brushes.Transparent, Cursor = Cursors.Hand };
-                if (name == current) { item.SetResourceReference(Border.BackgroundProperty, "Accent"); label.Foreground = Brushes.White; }
+                if (name == current)
+                {
+                    item.SetResourceReference(Border.BackgroundProperty, "Accent"); label.Foreground = Brushes.White;
+                    // Opening on a page lower down (Glass, Lock Screen…) scrolls the sidebar to it, like macOS, so the selection is never off-screen.
+                    var sel = item;
+                    Dispatcher.BeginInvoke(new Action(() => { if (sel.IsLoaded) sel.BringIntoView(new Rect(0, -24, sel.ActualWidth, sel.ActualHeight + 48)); }),
+                        System.Windows.Threading.DispatcherPriority.Loaded);
+                }
                 item.MouseLeftButtonDown += (o, e) => e.Handled = true;
                 item.MouseLeftButtonUp += (o, e) => { e.Handled = true; current = name; BuildSidebar(); BuildPage(); };
                 sidebar.Children.Add(item);
@@ -411,10 +418,15 @@ namespace MacLook
 
         private static UIElement Slider(double min, double max, double value, string fmt, Action<double> set, bool isSetting = true)
         {
+            return Slider(min, max, value, v => v.ToString(fmt, System.Globalization.CultureInfo.InvariantCulture), set, isSetting);
+        }
+
+        private static UIElement Slider(double min, double max, double value, Func<double, string> label, Action<double> set, bool isSetting = true)
+        {
             var row = new StackPanel { Orientation = Orientation.Horizontal };
             var s = new ElasticSlider("") { Width = 210, Height = 22 };
-            var txt = new TextBlock { Width = 52, TextAlignment = TextAlignment.Right, Opacity = 0.7, VerticalAlignment = VerticalAlignment.Center };
-            Action<double> show = v => txt.Text = v.ToString(fmt, System.Globalization.CultureInfo.InvariantCulture);
+            var txt = new TextBlock { Width = 60, TextAlignment = TextAlignment.Right, Opacity = 0.7, VerticalAlignment = VerticalAlignment.Center };
+            Action<double> show = v => txt.Text = label(v);
             s.Value = (value - min) / (max - min);
             show(value);
             s.ValueChanged += f => { double v = min + f * (max - min); show(v); set(v); if (isSetting) Changed(); };
@@ -774,8 +786,9 @@ namespace MacLook
                     Segmented(new[] { "Aerial", "Retro" }, new[] { "aerial", "retro" }, Settings.ScreenSaverStyle, v => Settings.ScreenSaverStyle = v)),
                 Row("Lighting", "Auto follows the time of day.",
                     Segmented(new[] { "Auto", "Morning", "Day", "Evening", "Night" }, new[] { "auto", "morning", "day", "evening", "night" }, Settings.ScreenSaverLighting, v => Settings.ScreenSaverLighting = v)),
-                Row("Start after", "Minutes without using the mouse or keyboard (0 = never). It's a screen saver, not a lock: use Lock Screen in the Apple menu to lock.",
-                    Slider(0, 60, Settings.ScreenSaverMinutes, "0", v => Settings.ScreenSaverMinutes = (int)Math.Round(v))),
+                Row("Start after", "Time without using the mouse or keyboard. It's a screen saver, not a lock: use Lock Screen in the Apple menu to lock.",
+                    Slider(0, 60, Settings.ScreenSaverMinutes, v => { int m = (int)Math.Round(v); return m == 0 ? "Never" : m + " min"; },
+                        v => Settings.ScreenSaverMinutes = (int)Math.Round(v))),
                 Row("Preview", null, Button("Preview", () => ScreenSaver.Preview(Settings.ScreenSaverStyle, Settings.ScreenSaverLighting)))));
             page.Children.Add(Group(
                 Row("Start it now", "Also in the Apple menu and Control Center.", Button("Start", () => Launcher.Later(250, ScreenSaver.Show)))));
@@ -814,7 +827,7 @@ namespace MacLook
                 Row("Arrange apps", "Drag apps in Launchpad to put them in your own order.",
                     Segmented(new[] { "A–Z", "Most Used", "My Order" }, new[] { "az", "used", "custom" }, Settings.LaunchpadSort, v => Settings.LaunchpadSort = v)),
                 Row("Icon size", null, Slider(56, 128, Settings.LaunchpadIconSize, "0", v => Settings.LaunchpadIconSize = (int)Math.Round(v))),
-                Row("Show system tools and documents", "Help files, manuals, websites, uninstallers and admin tools. Off keeps Launchpad to real apps (Spotlight still finds everything).", Toggle(Settings.LaunchpadShowAll, v => Settings.LaunchpadShowAll = v)),
+                Row("Show system tools and documents", "Help files, manuals, websites, uninstallers, programmer consoles (Python, Node.js) and admin tools. Off keeps Launchpad and Spotlight to real apps; Spotlight still finds admin tools like Registry Editor.", Toggle(Settings.LaunchpadShowAll, v => Settings.LaunchpadShowAll = v)),
                 Row("Windows key opens Launchpad", "Shortcuts like Win+E and Win+D keep working.", Toggle(Settings.WinKeyLaunchpad, v => Settings.WinKeyLaunchpad = v))));
             page.Children.Add(Group(
                 Row("Tips", "Right-click an app in Launchpad to pin it to the top, rename it, change its icon, add it to the Dock or hide it. Drag apps to move them.", null),

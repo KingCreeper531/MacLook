@@ -339,7 +339,7 @@ namespace MacLook
             var list = new List<Result>();
             if (q.Length == 0)
             {
-                var visible = AppCatalog.All.Where(a => !LaunchpadPrefs.Hidden.Contains(a.Id));
+                var visible = AppCatalog.All.Where(a => !LaunchpadPrefs.Hidden.Contains(a.Id) && AppCatalog.InSpotlight(a));
                 var used = visible.Select(a => new { a, n = UseCount(a) }).Where(x => x.n > 0)
                     .OrderByDescending(x => x.n).ThenBy(x => AppCatalog.DisplayName(x.a), StringComparer.OrdinalIgnoreCase)
                     .Take(FrequentApps).Select(x => x.a).ToList();
@@ -361,7 +361,7 @@ namespace MacLook
                 list.Add(new Result { Title = calc, Subtitle = "Calculator — press Enter to copy", IconGlyph = "", Run = () => CopyText(calc) });
 
             var ranked = AppCatalog.All
-                .Where(a => !LaunchpadPrefs.Hidden.Contains(a.Id))
+                .Where(a => !LaunchpadPrefs.Hidden.Contains(a.Id) && AppCatalog.InSpotlight(a))
                 .Select(a => new { a, s = AppCatalog.Score(AppCatalog.DisplayName(a), q) })
                 .Where(x => x.s > 0)
                 .OrderByDescending(x => x.s).ThenBy(x => x.a.Name.Length)
@@ -621,7 +621,9 @@ namespace MacLook
             }
             if (list.Count == 0 && empty != null) panel.Children.Add(EmptyState(empty));
             // Fit the results, like macOS (up to eight rows, then it scrolls), instead of a big empty box.
-            double fit = list.Count == 0 ? EmptyHeight : (header != null ? HeaderHeight : 0) + list.Count * RowHeight + 4;
+            // Whole rows only: a list without a section header gets no header's worth of space, so no half row peeks out.
+            double top = header != null && list.Count > 0 ? HeaderHeight : 0;
+            double fit = list.Count == 0 ? EmptyHeight : top + Math.Min(list.Count, 8) * RowHeight + 4;
             listHost.Height = Math.Max(MinListHeight, Math.Min(ListHeight, fit));
             var next = new ScrollViewer
             {

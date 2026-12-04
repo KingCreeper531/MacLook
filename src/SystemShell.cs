@@ -428,7 +428,7 @@ namespace MacLook
         public static void Restart() { if (Confirm("Are you sure you want to restart your computer now?")) Run("/r /t 0"); }
         public static void ShutDown() { if (Confirm("Are you sure you want to shut down your computer now?")) Run("/s /t 0"); }
         public static void LogOut() { if (Confirm("Are you sure you want to quit all apps and log out now?")) Run("/l"); }
-        public static void Lock() { Native.LockWorkStation(); }
+        public static void Lock() { MacLock.Lock(); }
     }
 
     internal static class Launcher

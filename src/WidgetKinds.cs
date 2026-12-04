@@ -110,7 +110,7 @@ namespace MacLook
                 top.Text = (city ?? t.ToString("dddd", ci)).ToUpperInvariant();
                 time.Text = t.ToString(Settings.Clock24h ? "HH:mm" : "h:mm", ci);
                 ampm.Text = Settings.Clock24h ? "" : t.ToString("tt", ci);
-                date.Text = city != null ? t.ToString("ddd, MMM d", ci) + Offset(t) : t.ToString("MMMM d", ci);
+                date.Text = city != null ? t.ToString("ddd", ci) + ", " + Region.MonthDay(t, true, ci) + Offset(t) : Region.MonthDay(t, false, ci);
             };
             set();
             return new WidgetBody { Root = st, Tick = set };
@@ -320,6 +320,40 @@ namespace MacLook
     /// </summary>
     internal static class Region
     {
+        /// <summary>
+        /// "Thursday, December 3" in the US, "Thursday 3 December" in the UK, "Donnerstag, 3. Dezember" in Germany:
+        /// the weekday and the region's own month-day order, without the year, like a Mac's lock screen.
+        /// </summary>
+        public static string WeekdayDate(DateTime d, System.Globalization.CultureInfo c = null)
+        {
+            c = c ?? OrderCulture;
+            string sep = OrderCulture.DateTimeFormat.LongDatePattern.StartsWith("dddd,") ? ", " : " ";
+            return d.ToString("dddd", c) + sep + MonthDay(d, false, c);
+        }
+
+        /// <summary>Self-test: pretend to be in this region (date order).</summary>
+        internal static System.Globalization.CultureInfo TestCulture;
+        internal static System.Globalization.CultureInfo OrderCulture { get { return TestCulture ?? System.Globalization.CultureInfo.CurrentCulture; } }
+
+        /// <summary>"December 3" / "3 December" (or "Dec 3" / "3 Dec" when short), in the region's own order.</summary>
+        public static string MonthDay(DateTime d, bool shortMonth = false, System.Globalization.CultureInfo c = null)
+        {
+            // The order comes from the region; the names from c (Mac Look passes English to match its own text).
+            c = c ?? OrderCulture;
+            string native = OrderCulture.DateTimeFormat.MonthDayPattern;
+            string p;
+            if (c.Name == OrderCulture.Name)
+                p = System.Text.RegularExpressions.Regex.Replace(native, "(?<!d)dd(?!d)", "d");   // the region's own words: "3 de diciembre"
+            else
+            {
+                // Other names (Mac Look's English): only the order, so Spain gets "3 Dec", never "3 de Dec".
+                int di = native.IndexOf('d'), mi = native.IndexOf('M');
+                p = di >= 0 && mi >= 0 && di < mi ? "d MMMM" : "MMMM d";
+            }
+            if (shortMonth) p = p.Replace("MMMM", "MMM");
+            return d.ToString(p, c);
+        }
+
         /// <summary>Self-test: pretend the region starts weeks on this day.</summary>
         internal static DayOfWeek? TestFirstDay;
 

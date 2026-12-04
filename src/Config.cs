@@ -255,6 +255,10 @@ namespace MacLook
         public static string ScreenSaverStyle = "aerial";  // aerial | retro
         public static string ScreenSaverLighting = "auto"; // auto (by the clock) | morning | day | evening | night
         public static int ScreenSaverMinutes = 0;          // start after this many idle minutes (0 = never)
+        public static bool MacLockScreen = true;           // wallpaper on Windows' lock screen, no tips, Mac lock / unlock fades
+        public static string LockScreenApplied = "";      // which wallpaper is on Windows' lock screen now (so it's only set when it changes)
+        public static string LockScreenOriginal = "";     // Windows' own lock screen picture, kept to put back ("none" if there wasn't a file)
+        public static string LockScreenOriginalTips = ""; // Windows' lock screen Spotlight / tips settings before
         public static bool LiveActivities = true;          // menu bar pill for music / timers
         public static bool ClipboardHistory = true;        // Spotlight keeps recent copied text (in memory only)
         public static bool StageManager = false;

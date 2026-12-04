@@ -68,8 +68,10 @@ namespace MacLook
                 case "Battery & Power": PowerPage(); break;
                 case "Lock Screen":
                     page.Children.Add(Group(
+                        Row("Mac lock screen", "Your wallpaper on Windows' lock screen (no tips or fun facts), and locking and unlocking fade like a Mac. The password box itself is Windows' own: it runs where no app may draw, which keeps it safe. Off (or uninstalling) puts Windows' own picture and tips back.",
+                            Toggle(Settings.MacLockScreen, v => { Settings.MacLockScreen = v; if (v) MacLock.Sync(true); else MacLock.Restore(); })),
                         Row("Lock now", "Ctrl+Alt+Del or Win+L also lock your PC.", Button("Lock Screen", Power.Lock)),
-                        Row("Lock screen picture and widgets", null, Link("Lock Screen Settings…", "ms-settings:lockscreen")),
+                        Row("Lock screen widgets", "Weather and other cards on Windows' lock screen.", Link("Lock Screen Settings…", "ms-settings:lockscreen")),
                         Row("Screen saver", null, Button("Screen Saver…", () => Launcher.Open("control.exe", "desk.cpl,,@screensaver"))),
                         Row("Sign-in options", "PIN, fingerprint, face and password.", Link("Open…", "ms-settings:signinoptions"))));
                     break;
@@ -114,7 +116,7 @@ namespace MacLook
                 case "Date & Time":
                     var now = DateTime.Now;
                     page.Children.Add(Group(
-                        Row(now.ToString("dddd, MMMM d, yyyy", CultureInfo.InvariantCulture), Region.Time(now) + "  ·  " + TimeZoneInfo.Local.DisplayName, null),
+                        Row(now.ToString("D", CultureInfo.CurrentCulture), Region.Time(now) + "  ·  " + TimeZoneInfo.Local.DisplayName, null),
                         Row("Set date and time", null, Link("Date & Time Settings…", "ms-settings:dateandtime")),
                         Row("Clock in the menu bar", null, Jump("Menu Bar…", "Menu Bar"))));
                     break;
@@ -212,8 +214,17 @@ namespace MacLook
         // ------------------------------------------------------------------ displays
         private void DisplaysPage()
         {
+            // Like a Mac: the monitor's own name, then its size and refresh rate ("3440 × 1440 · 144 Hz").
+            var known = Monitors.Read();
             var rows = System.Windows.Forms.Screen.AllScreens.Select((s, i) =>
-                Row("Display " + (i + 1) + (s.Primary ? " (main)" : ""), s.Bounds.Width + " × " + s.Bounds.Height + "  ·  " + s.DeviceName.TrimStart('\\', '.'), null)).ToArray();
+            {
+                Monitors.Info m;
+                known.TryGetValue(s.DeviceName, out m);
+                string name = m != null && m.Name != null ? m.Name : "Display " + (i + 1);
+                string hz = m != null ? Monitors.HzText(m.Hz) : null;
+                string detail = s.Bounds.Width + " × " + s.Bounds.Height + (hz != null ? "  ·  " + hz : "") + (s.Primary ? "  ·  Main display" : "");
+                return Row(name, detail, null);
+            }).ToArray();
             page.Children.Add(Group(rows));
             page.Children.Add(Group(
                 Row("Night Shift", "Warmer colors at night (Night light).", Link("Open…", "ms-settings:nightlight")),

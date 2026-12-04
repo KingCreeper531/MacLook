@@ -131,6 +131,20 @@ namespace MacLook
             report.Add("Claude app installed: " + ClaudeWidget.Installed + ", Ollama installed: " + OllamaWidget.Installed);
             Forecast parsed = ParseSavedWeather();
             LocalAiAdvice();
+            SpotlightJunk();
+            {
+                var day = new DateTime(2026, 12, 3, 23, 12, 0);
+                var parts = new List<string>();
+                foreach (var name in new[] { "en-US", "en-GB", "de-DE", "fr-FR", "es-ES", "pt-BR", "ja-JP" })
+                {
+                    Region.TestCulture = new System.Globalization.CultureInfo(name);
+                    parts.Add(name + " \"" + Region.WeekdayDate(day) + "\" / menu bar \"" + Region.MonthDay(day, true, System.Globalization.CultureInfo.InvariantCulture) + "\"");
+                }
+                Region.TestCulture = null;
+                report.Add("dates by region: " + string.Join("; ", parts.ToArray()));
+            }
+            report.Add("monitors: " + string.Join("; ", Monitors.Read().Select(m => m.Key + " = " + (m.Value.Name ?? "(no name)") + ", " + (Monitors.HzText(m.Value.Hz) ?? "?")).ToArray()) +
+                       "; laptop panel reads as \"" + Monitors.Tidy("", 11) + "\", generic monitor as " + (Monitors.Tidy("Generic PnP Monitor", 10) ?? "(Display n)"));
             WeatherService.Fake = FakeWeather(2, true, false);
             Step(2500, () => { Settings.WidgetsSeeded = false; Widgets.Start(); });
             Step(1500, () =>
@@ -422,6 +436,40 @@ namespace MacLook
         /// <summary>
         /// The Local AI advice: for this PC, and for a range of other PCs, so it's right for everybody, not just here.
         /// </summary>
+        /// <summary>Spotlight and Launchpad drop junk (Python consoles, manuals, uninstallers…) from anyone's Start menu, not just this PC's.</summary>
+        private static void SpotlightJunk()
+        {
+            // name | path | expected: "app" (everywhere), "tool" (Spotlight only) or "junk" (hidden)
+            string[] cases =
+            {
+                "Firefox|{x}/Mozilla Firefox/firefox.exe|app", "Git Bash|{x}/Git/git-bash.exe|app", "Blender 5.2|{x}/blender-launcher.exe|app",
+                "Python 3.12 (64-bit)|{x}/Python312/python.exe|junk", "Python 3.14|PythonSoftwareFoundation.PythonManager!Python|junk",
+                "IDLE (Python 3.12 64-bit)|{x}/Python312/Lib/idlelib/idle.pyw|junk", "PyDoc (Python 3.14)|PythonSoftwareFoundation!PyDoc|junk",
+                "Python 3.14 Manuals|{x}/python314.chm|junk", "Python install manager|PythonSoftwareFoundation!PyManager|junk",
+                "Node.js|{x}/nodejs/node.exe|junk", "Node.js command prompt|{x}/nodevars.bat|junk",
+                "x64 Native Tools Command Prompt for VS 2022|{x}/cmd.exe|junk", "AutoHotkey Setup|{x}/AutoHotkey/Installer.ahk|junk",
+                "New folder (2)|{x}/New folder (2)|junk", "Uninstall Audacity 4.0|{x}/unins000.exe|junk", "7-Zip Help|{x}/7-zip.chm|junk",
+                "Call of Duty Modern Warfare 3 - Dedicated Server|steam://rungameid/1|junk",
+                "Registry Editor|{x}/regedit.exe|tool", "Event Viewer|{x}/eventvwr.msc|tool", "Visual Studio 2022|{x}/devenv.exe|app",
+                "Pythonista Garden|{x}/garden.exe|app", "Node Runner|{x}/noderunner.exe|app",
+                "Sampler|{x}/sampler.exe|app", "HelpDesk|{x}/helpdesk.exe|app", "Manual Camera|{x}/cam.exe|app", "Setup Wizard Studio|{x}/sws.exe|app",
+                "Tools for Desktop Apps|{x}/tools.exe|junk", "AutoHotkey Help File|{x}/AutoHotkey.chm|junk", "Python 3.12 Manuals (64-bit)|{x}/m.exe|junk",
+                "Sample UWP Apps|{x}/s.exe|junk", "Git FAQs (Frequently Asked Questions)|{x}/faq.exe|junk",
+            };
+            int bad = 0;
+            foreach (var c in cases)
+            {
+                var b = c.Split('|');
+                var a = new AppEntry { Name = b[0], Path = b[1] };
+                string got = AppCatalog.IsJunk(a) ? "junk" : AppCatalog.IsSystemTool(a) ? "tool" : "app";
+                if (got != b[2]) { bad++; report.Add("  spotlight filter WRONG: " + b[0] + " -> " + got + " (want " + b[2] + ")"); }
+            }
+            report.Add("spotlight junk filter: " + (cases.Length - bad) + "/" + cases.Length + " right");
+            if (bad > 0) errors.Add("spotlight junk filter got " + bad + " wrong");
+            if (AppCatalog.Loaded)
+                report.Add("  hidden from Spotlight on this PC: " + string.Join(", ", AppCatalog.All.Where(AppCatalog.IsJunk).Select(x => x.Name).OrderBy(x => x).ToArray()));
+        }
+
         private static void LocalAiAdvice()
         {
             var pc = Hardware.Current;
@@ -659,13 +707,44 @@ namespace MacLook
             {
                 string l = light;
                 Step(700, () => ScreenSaver.Preview("aerial", l));
-                Step(1600, () => ShotSavers("saver-aerial-" + l));
+                Step(3000, () => ShotSavers("saver-aerial-" + l));
             }
             Step(300, () => { ScreenSaver.TestHold = false; ScreenSaver.Dismiss(); });
             Step(1500, () => { ScreenSaver.TestHold = true; ScreenSaver.Preview("retro", "auto"); });
             Step(2000, () => ShotSavers("saver-retro"));
             Step(300, () => { ScreenSaver.TestHold = false; ScreenSaver.Dismiss(); });
             Step(1500, () => { Shot(Program.MenuBar, "menubar-after-saver"); Shot(Program.Dock, "dock-after-saver"); });
+
+            // Mac lock screen: the picture made for Windows' lock screen (nothing is changed: the planned steps are
+            // logged), then the Mac lock screen Lock Screen fades into, and its fade away on unlock.
+            Step(200, () =>
+            {
+                MacLock.TestOut = dir;
+                MacLock.SyncNow(true);
+                string pic = MacLock.PicturePath;
+                string size = "missing";
+                if (File.Exists(pic)) using (var img = System.Drawing.Image.FromFile(pic)) size = img.Width + "x" + img.Height;
+                report.Add("lock screen picture: " + Path.GetFileName(pic) + " " + size + "; would " + string.Join("; ", MacLock.TestLog.ToArray()));
+                Power.Lock();   // headless: shows the Mac lock screen without locking anything
+            });
+            Step(900, () => { foreach (var c in MacLock.Covers) { Shot(c, "lock-screen"); break; } if (!MacLock.CoverUp) report.Add("lock screen: NOT SHOWN"); });
+            Step(10, () => MacLock.Away());
+            Step(200, () => { foreach (var c in MacLock.Covers) { Shot(c, "lock-screen-unlocking"); break; } });
+            Step(900, () =>
+            {
+                report.Add("lock screen after unlock: " + (MacLock.CoverUp ? "STILL UP" : "gone"));
+                if (MacLock.CoverUp) { errors.Add("lock screen stayed up after unlock"); MacLock.CloseCovers(); }
+                // Turning it off: the kept original picture and tip settings go back, and only then are they forgotten.
+                MacLock.TestLog.Clear();
+                Settings.LockScreenOriginal = MacLock.PicturePath;
+                Settings.LockScreenOriginalTips = "RotatingLockScreenEnabled=1;RotatingLockScreenOverlayEnabled=1;SubscribedContent-338387Enabled=-;";
+                bool back = MacLock.RestoreNow();
+                report.Add("lock screen turned off: " + (back ? "ok" : "FAILED") + ", " + string.Join("; ", MacLock.TestLog.ToArray()) +
+                           ", originals forgotten: " + (Settings.LockScreenOriginal == "" && Settings.LockScreenOriginalTips == ""));
+                MacLock.TestOut = null;
+                report.Add("hidden from Spotlight on this PC (" + AppCatalog.All.Count(AppCatalog.IsJunk) + "): " +
+                           string.Join(", ", AppCatalog.All.Where(AppCatalog.IsJunk).Select(x => x.Name).OrderBy(x => x).ToArray()));
+            });
         }
 
         private static void Panel(GlassPanel p, string name)

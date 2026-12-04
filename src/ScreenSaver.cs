@@ -598,7 +598,7 @@ namespace MacLook
             if (timeText == null) return;
             var now = DateTime.Now;
             string t = now.ToString(Settings.Clock24h ? "HH:mm" : "h:mm", CultureInfo.CurrentCulture);
-            string d = now.ToString("dddd, d MMMM", CultureInfo.CurrentCulture);
+            string d = Region.WeekdayDate(now);
             if (timeText.Text != t) timeText.Text = t;
             if (dateText.Text != d) dateText.Text = d;
         }

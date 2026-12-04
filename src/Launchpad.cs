@@ -246,13 +246,53 @@ namespace MacLook
             return steamInstalled;
         }
 
-        private static readonly string[] JunkExtensions = { ".chm", ".txt", ".htm", ".html", ".url", ".pdf", ".rtf", ".md", ".doc", ".docx", ".xml", ".ini", ".log", ".msc", ".cpl", ".hlp", ".bat", ".cmd", ".ps1", ".vbs" };
+        private static readonly string[] JunkExtensions = { ".chm", ".txt", ".htm", ".html", ".url", ".pdf", ".rtf", ".md", ".doc", ".docx", ".xml", ".ini", ".log", ".hlp", ".bat", ".cmd", ".ps1", ".vbs", ".ahk", ".py", ".pyw" };
+        private static readonly string[] AdminExtensions = { ".msc", ".cpl" };
         private static readonly string[] JunkWords =
         {
-            "uninstall", "readme", "read me", "help", "documentation", "manual", "website", "web site", "faq", "release notes",
-            "license", "changelog", "sample", "install additional tools", "module docs", "tools for", "developer command prompt",
-            "developer powershell", "debuggable", "app cert kit", "application verifier", "gpuview", "online documentation", "pydoc"
+            "uninstall", "readme", "read me", "documentation", "website", "web site", "release notes",
+            "changelog", "install additional tools", "module docs", "tools for ", "developer command prompt",
+            "developer powershell", "debuggable", "app cert kit", "application verifier", "gpuview", "online documentation", "pydoc",
+            "native tools command prompt", "cross tools command prompt", "software development kit", "windows performance analyzer",
+            "windows performance recorder", "dedicated server", "troubleshooter", "support center", "convert .ahk", "install manager"
         };
+        /// <summary>
+        /// Programmer helpers that come with Python, Node.js and friends: the bare interpreter consoles (“Python 3.12 (64-bit)”,
+        /// “Node.js”), IDLE, and Start-menu leftovers like “New folder”. Nobody opens these from Spotlight.
+        /// </summary>
+        private static readonly System.Text.RegularExpressions.Regex JunkNames = new System.Text.RegularExpressions.Regex(
+            @"^(idle|pydoc|python|pythonw|py) \(python|^python( \d+(\.\d+)*)?( \((32|64)-bit\))?$|^python launcher|^node\.js( command prompt)?$" +
+            @"|^new folder( \(\d+\))?$|^support$|^setup$|^.+ setup$" +
+            // Whole words only, so "Sampler", "HelpDesk" or "Manual Camera" stay: "7-Zip Help", "Python 3.14 Manuals",
+            // "Sample UWP Apps", "License", "Git FAQs" go.
+            @"|\bhelp( file)?$|\bmanuals?( \(.*\))?$|\bsamples?\b|\blicen[sc]e\b|\bfaqs?\b",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+        /// <summary>
+        /// Never worth showing in Launchpad or Spotlight: help files, manuals, websites, uninstallers, installers, samples,
+        /// programmer consoles. (Settings → Launchpad → “Show system tools and documents” brings them back.)
+        /// </summary>
+        public static bool IsJunk(AppEntry a)
+        {
+            if (a.Custom) return false;
+            string name = a.Name.ToLowerInvariant().Trim();
+            string path = a.Path.ToLowerInvariant();
+            foreach (var ext in JunkExtensions) if (path.EndsWith(ext)) return true;
+            foreach (var w in JunkWords) if (name.Contains(w)) return true;
+            if (JunkNames.IsMatch(name)) return true;
+            return false;
+        }
+
+        /// <summary>Windows' admin consoles (Event Viewer, Registry Editor…): real tools, so Spotlight finds them, but not Launchpad apps.</summary>
+        public static bool IsSystemTool(AppEntry a)
+        {
+            if (a.Custom) return false;
+            string name = a.Name.ToLowerInvariant().Trim();
+            string path = a.Path.ToLowerInvariant();
+            foreach (var ext in AdminExtensions) if (path.EndsWith(ext)) return true;
+            foreach (var t in SystemTools) if (name == t) return true;
+            return false;
+        }
         private static readonly string[] SystemTools =
         {
             "component services", "computer management", "event viewer", "iscsi initiator", "odbc data sources", "performance monitor",
@@ -265,18 +305,17 @@ namespace MacLook
 
         /// <summary>
         /// Launchpad shows real apps only: no help files, manuals, websites, uninstallers or admin consoles.
-        /// (They are still searchable in Spotlight.)
+        /// (Admin consoles are still searchable in Spotlight; junk is not.)
         /// </summary>
         public static bool IsRealApp(AppEntry a)
         {
-            if (a.Custom) return true;
-            string name = a.Name.ToLowerInvariant().Trim();
-            string path = a.Path.ToLowerInvariant();
-            foreach (var ext in JunkExtensions) if (path.EndsWith(ext)) return false;
-            foreach (var w in JunkWords) if (name.Contains(w)) return false;
-            foreach (var t in SystemTools) if (name == t) return false;
-            if (name.StartsWith("python ") && (name.Contains("manual") || name.Contains("docs"))) return false;
-            return true;
+            return !IsJunk(a) && !IsSystemTool(a);
+        }
+
+        /// <summary>What Spotlight searches: everything but junk (or everything, with “Show system tools and documents” on).</summary>
+        public static bool InSpotlight(AppEntry a)
+        {
+            return Settings.LaunchpadShowAll || !IsJunk(a);
         }
         public static int Score(string name, string q)
         {

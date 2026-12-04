@@ -185,6 +185,7 @@ namespace MacLook
                 Try(Tiling.Start);
                 Try(StageManager.Start);
                 Try(ScreenSaver.Start);
+                Try(MacLock.Start);
                 if (demo) Demo();
                 else Try(Updater.Start);
             });
@@ -210,12 +211,13 @@ namespace MacLook
         /// <summary>Started from Windows' Installed apps (or MacLook.exe --uninstall).</summary>
         private static void Uninstall(bool quiet)
         {
-            if (!quiet && MessageBox.Show("Uninstall Mac Look?\n\nYour Windows taskbar, wallpaper and window settings will be put back.",
+            if (!quiet && MessageBox.Show("Uninstall Mac Look?\n\nYour Windows taskbar, wallpaper, lock screen and window settings will be put back.",
                     "Uninstall Mac Look", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK) return;
             bool wipe = !quiet && MessageBox.Show("Also delete your Mac Look settings, dock list and custom icons?",
                     "Uninstall Mac Look", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes;
             InstallInfo.StopRunning();
             try { Settings.Load(); if (Wallpaper.CanRestore) Wallpaper.Restore(); } catch (Exception ex) { Log(ex); }
+            Try(MacLock.RestoreBlocking);   // Windows' own lock screen picture and tips
             // Stopped, not quit: put back what a running Mac Look changes for the session.
             Try(WindowAnimator.RestoreAfterCrash);
             Try(Tiling.RestoreAfterCrash);
@@ -390,6 +392,7 @@ namespace MacLook
             Try(ClipboardHistory.Stop);
             Try(StageManager.Stop);
             Try(ScreenSaver.Stop);
+            Try(MacLock.Stop);
             Try(NowPlaying.Stop);
             Try(AudioMeter.Close);
             Try(Tiling.Stop);

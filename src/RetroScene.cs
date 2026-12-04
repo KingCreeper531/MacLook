@@ -159,7 +159,7 @@ namespace MacLook
             var now = DateTime.Now;
             shownMinute = now.Hour * 60 + now.Minute;
             string time = Settings.Clock24h ? now.ToString("HH:mm") : now.ToString("h:mm", CultureInfo.InvariantCulture) + (now.Hour < 12 ? " AM" : " PM");
-            string date = Plain(now.ToString("dddd d MMMM", CultureInfo.CurrentCulture));
+            string date = Plain(Region.WeekdayDate(now).Replace(",", ""));
             double tw, dw;
             timePath.Data = Text(time, bigPix, out tw);
             datePath.Data = Text(date, smallPix, out dw);

@@ -636,7 +636,7 @@ namespace MacLook
         {
             var now = DateTime.Now;
             var ci = CultureInfo.InvariantCulture;
-            string date = (Settings.ClockDay ? now.ToString("ddd", ci) + " " : "") + (Settings.ClockDate ? now.ToString("MMM d", ci) : "");
+            string date = (Settings.ClockDay ? now.ToString("ddd", ci) + " " : "") + (Settings.ClockDate ? Region.MonthDay(now, true, ci) : "");
             string time = now.ToString(Settings.Clock24h ? (Settings.ClockSeconds ? "HH:mm:ss" : "HH:mm") : (Settings.ClockSeconds ? "h:mm:ss tt" : "h:mm tt"), ci);
             clock.Text = date.Trim().Length > 0 ? date.Trim() + "   " + time : time;
         }
