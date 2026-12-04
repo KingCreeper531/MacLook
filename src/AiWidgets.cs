@@ -17,6 +17,9 @@ namespace MacLook
 {
     internal static class AiApps
     {
+        /// <summary>Self-test: apps to treat as not installed ("claude", "ollama", "stormcentral").</summary>
+        internal static readonly HashSet<string> PretendMissing = new HashSet<string>();
+
         /// <summary>An installed app by its name in the Start menu (first match), or null.</summary>
         public static AppEntry ByName(params string[] names)
         {
@@ -55,7 +58,7 @@ namespace MacLook
         /// </summary>
         public static ImageSource IconFor(AppEntry a, int size)
         {
-            if (a.Path.Contains("!") && !a.Custom)
+            if (a.Path.Contains("!") && !a.Custom && !IconStyler.HasCustom(a.Key))   // an icon you chose still wins
             {
                 System.Windows.Media.Imaging.BitmapSource logo;
                 if (!logos.TryGetValue(a.Path, out logo)) { logo = PackageLogo(a.Path); logos[a.Path] = logo; }
@@ -130,7 +133,7 @@ namespace MacLook
         public static readonly Brush Clay = new SolidColorBrush(Color.FromRgb(0xD9, 0x77, 0x57));
 
         /// <summary>The Claude desktop app is installed (it handles claude:// links).</summary>
-        public static bool Installed { get { return AiApps.HasProtocol("claude"); } }
+        public static bool Installed { get { return !AiApps.PretendMissing.Contains("claude") && AiApps.HasProtocol("claude"); } }
 
         // Links documented in Claude's help center ("Open Claude Desktop with a link"); the web app as a fallback.
         public static void NewChat(string prompt)
@@ -282,6 +285,10 @@ namespace MacLook
         {
             var host = new Border();
             bool iconPending = !AppCatalog.Loaded;
+            // A note under the title ("Copied — paste it into Gemini…") outlives a redraw, then goes after a while.
+            string note = "";
+            DateTime noteAt = DateTime.MinValue;
+            TextBlock status = null;
             Action draw = null;
             draw = () =>
             {
@@ -290,7 +297,7 @@ namespace MacLook
                 var spark = W.Glyph("", 15, 0.9);
                 spark.Margin = new Thickness(0, 0, 8, 0);
                 head.Children.Add(spark);
-                var status = W.Text("", 11, FontWeights.Normal, 0.6);
+                status = W.Text(note, 11, FontWeights.Normal, 0.6);
                 DockPanel.SetDock(status, Dock.Right);
                 status.VerticalAlignment = VerticalAlignment.Center;
                 head.Children.Add(status);
@@ -301,7 +308,7 @@ namespace MacLook
                 var current = all.FirstOrDefault(x => x.Id == spec.Data) ?? all[0];
                 TextBox box = null;
                 var chips = new WrapPanel { Margin = new Thickness(0, 10, 0, 0) };
-                Action<string> say = s => status.Text = s;
+                Action<string> say = s => { note = s; noteAt = DateTime.Now; status.Text = s; };
                 var field = W.Field("Ask " + current.Name + "…", t =>
                 {
                     if (preview) return;
@@ -339,7 +346,15 @@ namespace MacLook
                 host.Child = st;
             };
             draw();
-            return new WidgetBody { Root = host, Tick = () => { if (iconPending && AppCatalog.Loaded) { iconPending = false; draw(); } } };
+            return new WidgetBody
+            {
+                Root = host,
+                Tick = () =>
+                {
+                    if (iconPending && AppCatalog.Loaded) { iconPending = false; draw(); }
+                    if (note.Length > 0 && (DateTime.Now - noteAt).TotalSeconds > 8) { note = ""; if (status != null) status.Text = ""; }
+                }
+            };
         }
     }
 
@@ -354,7 +369,7 @@ namespace MacLook
         public override bool Available { get { return Installed; } }
 
         private const string Api = "http://127.0.0.1:11434";
-        public static bool Installed { get { return AiApps.HasProtocol("ollama") || File.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Programs\Ollama\ollama app.exe")); } }
+        public static bool Installed { get { return !AiApps.PretendMissing.Contains("ollama") && (AiApps.HasProtocol("ollama") || File.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Programs\Ollama\ollama app.exe"))); } }
 
         private class Chat
         {

@@ -351,7 +351,8 @@ namespace MacLook
         public static void Stop()
         {
             if (ticker != null) ticker.Stop();
-            foreach (var w in Placed) if (w.Window != null) { try { w.Window.Close(); } catch { } }
+            foreach (var w in Placed) if (w.Window != null) { try { w.Window.Close(); } catch { } w.Window = null; }
+            started = false;
         }
     }
 

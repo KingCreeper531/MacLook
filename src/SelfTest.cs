@@ -78,13 +78,6 @@ namespace MacLook
             Step(10, () => { Settings.MenuBarStyle = "transparent"; Program.MenuBar.ApplyGlass(); });
             Step(3000, start);
             Step(10000, stop("transparent bar, nothing playing"));
-            Step(10, () => { Settings.MenuBarStyle = "glass"; Program.MenuBar.ApplyGlass(); });
-            Step(10, () => NowPlaying.FakeForTest("Northern Lights Over the Valley", "The Glass Orchestra", "Liquid Skies", "Music", FakeArt()));
-            Step(3000, start);
-            Step(10000, stop("glass bar, track playing"));
-            Step(10, () => { Settings.MenuBarStyle = "transparent"; Program.MenuBar.ApplyGlass(); });
-            Step(3000, start);
-            Step(10000, stop("transparent bar, track playing"));
             // The desktop widgets showing (the four you get first, plus a world clock and Ask AI): two clocks tick
             // every second, so this is the one to watch. Kept in the test folder, weather made up.
             Step(10, () =>
@@ -100,8 +93,16 @@ namespace MacLook
                 Widgets.Add("ai", "m");
             });
             Step(3000, start);
-            Step(10000, () => { stop("glass, track, " + Widgets.Placed.Count + " widgets")(); });
-            Step(10, () => { Widgets.Stop(); Settings.MenuBarStyle = keepStyle; Program.MenuBar.ApplyGlass(); });
+            Step(10000, () => { stop("glass bar, " + Widgets.Placed.Count + " widgets, nothing playing")(); });
+            Step(10, () => Widgets.Stop());
+            Step(10, () => { Settings.MenuBarStyle = "glass"; Program.MenuBar.ApplyGlass(); });
+            Step(10, () => NowPlaying.FakeForTest("Northern Lights Over the Valley", "The Glass Orchestra", "Liquid Skies", "Music", FakeArt()));
+            Step(3000, start);
+            Step(10000, stop("glass bar, track playing"));
+            Step(10, () => { Settings.MenuBarStyle = "transparent"; Program.MenuBar.ApplyGlass(); });
+            Step(3000, start);
+            Step(10000, stop("transparent bar, track playing"));
+            Step(10, () => { Settings.MenuBarStyle = keepStyle; Program.MenuBar.ApplyGlass(); });
             Next(0);
         }
 
@@ -128,6 +129,7 @@ namespace MacLook
             var sc = StormCentral.Location();
             report.Add("Storm Central installed: " + StormCentral.Installed + ", location found: " + (sc != null) + (sc != null ? " (" + (sc.Gps ? "GPS" : "picked") + ", " + (sc.Celsius ? "C" : "F") + ")" : ""));
             report.Add("Claude app installed: " + ClaudeWidget.Installed + ", Ollama installed: " + OllamaWidget.Installed);
+            Forecast parsed = ParseSavedWeather();
             WeatherService.Fake = FakeWeather(2, true, false);
             Step(2500, () => { Settings.WidgetsSeeded = false; Widgets.Start(); });
             Step(1500, () =>
@@ -162,6 +164,16 @@ namespace MacLook
                 Step(10, () => { WeatherService.Fake = FakeWeather((int)vv[0], (bool)vv[1], (bool)vv[2]); });
                 Step(1300, () => { var w = Widgets.Placed.First(x => x.Kind == "weather" && x.Size == "m"); Shot(w.Window, "weather-" + (string)vv[3]); });
             }
+            if (parsed != null)
+            {
+                // The real Open-Meteo and NWS answers for Norman, OK, as the widget draws them.
+                Step(10, () => { WeatherService.Fake = parsed; });
+                Step(1300, () =>
+                {
+                    Shot(Widgets.Placed.First(x => x.Kind == "weather" && x.Size == "m").Window, "weather-parsed-m");
+                    Shot(Widgets.Placed.First(x => x.Kind == "weather" && x.Size == "l").Window, "weather-parsed-l");
+                });
+            }
             Step(10, () => { WeatherService.Fake = FakeWeather(2, true, false); });
 
             // What the buttons do (logged, not opened).
@@ -174,6 +186,11 @@ namespace MacLook
                 Click(ai.Window, "ChatGPT");
                 TypeInto(ai.Window, "Explain radar");
                 Click(ai.Window, "Gemini");
+                // Typed but not sent, then Copilot clicked: no link takes a question, so it's copied.
+                All<System.Windows.Controls.TextBox>(ai.Window).First().Text = "Summarize this week's storms";
+                Click(ai.Window, "Copilot");
+                var note = All<TextBlock>(ai.Window).FirstOrDefault(x => x.Text.StartsWith("Copied"));
+                report.Add("  ask ai note after Copilot: " + (note == null ? "(none)" : note.Text));
                 Click(ai.Window, "Perplexity");
                 var ol = Widgets.Placed.First(x => x.Kind == "ollama" && x.Size == "l");
                 TypeInto(ol.Window, "Write a haiku about rain");
@@ -216,6 +233,33 @@ namespace MacLook
                 var ca = AiApps.ByName("Claude");
                 report.Add("Claude in the app list: " + (ca == null ? "no" : (ca.Path.Contains("!") ? "Store package" : "desktop shortcut") + ", own logo from the package: " + (ca.Path.Contains("!") && AiApps.PackageLogo(ca.Path) != null)));
             });
+            // A PC without Claude, Ollama or Storm Central: what you get first, and where Claude's buttons go.
+            Step(10, () =>
+            {
+                Widgets.Stop();
+                AiApps.PretendMissing.UnionWith(new[] { "claude", "ollama", "stormcentral" });
+                string bare = Path.Combine(dir, "widgets-bare.txt");
+                if (File.Exists(bare)) File.Delete(bare);
+                Widgets.UseFile(bare);
+                Settings.WidgetsSeeded = false;
+                Widgets.Start();
+            });
+            Step(1500, () =>
+            {
+                report.Add("without Claude, Ollama, Storm Central: first-start widgets " + string.Join(", ", Widgets.Placed.Select(w => w.Kind + "/" + w.Size)) +
+                           "; gallery offers " + string.Join(", ", Widgets.Kinds.Where(k => k.Available).Select(k => k.Id)));
+                var wx = Widgets.Placed.FirstOrDefault(x => x.Kind == "weather");
+                if (wx != null) Shot(wx.Window, "weather-without-storm-central");
+                Widgets.Add("claude", "m");
+            });
+            Step(900, () =>
+            {
+                var c = Widgets.Placed.Last();
+                Shot(c.Window, "claude-without-app");
+                TypeInto(c.Window, "Hello there");
+                Click(c.Window, "Claude Code");
+            });
+            Step(300, () => { Widgets.Stop(); AiApps.PretendMissing.Clear(); });
             Next(0);
         }
 
@@ -232,6 +276,48 @@ namespace MacLook
                     if (ra.IntersectsWith(new Rect(all[j].X, all[j].Y, b.Width, b.Height))) n++;
                 }
             return n;
+        }
+
+        /// <summary>
+        /// The widget's real parsing, run on answers Open-Meteo and the NWS gave for Norman, Oklahoma (saved in
+        /// tests\weather), and the exact requests it would make. Nothing is sent.
+        /// </summary>
+        private static Forecast ParseSavedWeather()
+        {
+            string fx = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "tests", "weather");
+            if (!Directory.Exists(fx)) { report.Add("weather samples not found (" + fx + "), real parsing not checked"); return null; }
+            var keep = WeatherService.Download;
+            var asked = new List<string>();
+            string alerts = "alerts-norman-ok.json";
+            WeatherService.Download = (url, accept) =>
+            {
+                asked.Add(url + (accept != null ? "  [" + accept + "]" : ""));
+                string f = url.Contains("geocoding-api.") ? "geocode-norman.json" : url.Contains("api.weather.gov") ? alerts : "forecast-norman-ok.json";
+                return File.ReadAllText(Path.Combine(fx, f));
+            };
+            Forecast last = null;
+            try
+            {
+                var p = WeatherService.Geocode("Norman");
+                var ci = System.Globalization.CultureInfo.InvariantCulture;
+                report.Add("weather, saved answers: city search found " + (p == null ? "nothing" : p.Name + " at " + p.Lat.ToString("0.0000", ci) + "," + p.Lon.ToString("0.0000", ci) + (p.Celsius ? " in C" : " in F")));
+                if (p == null) return null;
+                foreach (var a in new[] { "alerts-norman-ok.json", "alerts-with-warnings.json" })
+                {
+                    alerts = a;
+                    var f = WeatherService.Fetch(p);
+                    report.Add(string.Format(ci, "  {0}: now {1:0}° code {2} {3}, feels {4:0}°, H {5:0}° L {6:0}°, hours [{7}], days [{8}], alerts [{9}] level {10}",
+                        a, f.Temp, f.Code, f.Day ? "day" : "night", f.Feels, f.Hi, f.Lo,
+                        string.Join(" ", f.Hours.Select(h => h.Label + "=" + Math.Round(h.Temp) + "/" + h.Code).ToArray()),
+                        string.Join(" ", f.Days.Select(d => d.Label + "=" + Math.Round(d.Lo) + ".." + Math.Round(d.Hi) + "/" + d.Rain + "%").ToArray()),
+                        string.Join(", ", f.Alerts.ToArray()), f.AlertLevel ?? "-"));
+                    last = f;
+                }
+                report.Add("  requests it would make: " + string.Join("  |  ", asked.Distinct().ToArray()));
+            }
+            catch (Exception ex) { report.Add("weather parsing FAILED: " + ex.GetType().Name + ": " + ex.Message); errors.Add(ex.ToString()); }
+            finally { WeatherService.Download = keep; }
+            return last;
         }
 
         private static Forecast FakeWeather(int code, bool day, bool warning)

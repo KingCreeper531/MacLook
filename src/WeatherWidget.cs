@@ -22,7 +22,7 @@ namespace MacLook
         private static readonly string Exe = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Programs\stormcentral-desktop\StormCentral.exe");
         private static readonly string Storage = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), @"StormCentral\Local Storage\leveldb");
 
-        public static bool Installed { get { return File.Exists(Exe) || AiApps.ByName("Storm Central") != null; } }
+        public static bool Installed { get { return !AiApps.PretendMissing.Contains("stormcentral") && (File.Exists(Exe) || AiApps.ByName("Storm Central") != null); } }
 
         public static void Open()
         {
@@ -42,7 +42,7 @@ namespace MacLook
         {
             try
             {
-                if (!Directory.Exists(Storage)) return null;
+                if (AiApps.PretendMissing.Contains("stormcentral") || !Directory.Exists(Storage)) return null;
                 var files = new DirectoryInfo(Storage).GetFiles().Where(f => f.Extension == ".log" || f.Extension == ".ldb").OrderByDescending(f => f.LastWriteTimeUtc);
                 var re = new Regex("\"location\":\\{\"lat\":(-?[0-9.]+),\"lon\":(-?[0-9.]+),\"name\":\"([^\"]*)\",\"source\":\"([a-z]*)\"\\},\"units\":\\{\"temp\":\"([FC])\",\"wind\":\"([a-z/]+)\"");
                 foreach (var f in files)
@@ -132,9 +132,24 @@ namespace MacLook
             return f;
         }
 
-        private static Forecast Fetch(StormCentral.Place p)
+        /// <summary>
+        /// Every request the widget makes goes through here (url, Accept header or null). The self-test swaps it
+        /// for saved answers, so the real parsing is checked without anything being sent.
+        /// </summary>
+        internal static Func<string, string, string> Download = (url, accept) =>
         {
             ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072;   // TLS 1.2
+            using (var wc = new WebClient())
+            {
+                wc.Encoding = Encoding.UTF8;
+                wc.Headers[HttpRequestHeader.UserAgent] = "MacLook-Weather-Widget";
+                if (accept != null) wc.Headers[HttpRequestHeader.Accept] = accept;
+                return wc.DownloadString(url);
+            }
+        };
+
+        internal static Forecast Fetch(StormCentral.Place p)
+        {
             var ci = CultureInfo.InvariantCulture;
             string lat = p.Lat.ToString("0.00", ci), lon = p.Lon.ToString("0.00", ci);
             string url = "https://api.open-meteo.com/v1/forecast?latitude=" + lat + "&longitude=" + lon +
@@ -142,14 +157,7 @@ namespace MacLook
                 "&hourly=temperature_2m,weather_code,is_day&forecast_hours=24" +
                 "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max" +
                 "&temperature_unit=" + (p.Celsius ? "celsius" : "fahrenheit") + "&timezone=auto&forecast_days=6";
-            var js = new JavaScriptSerializer();
-            Dictionary<string, object> d;
-            using (var wc = new WebClient())
-            {
-                wc.Encoding = Encoding.UTF8;
-                wc.Headers[HttpRequestHeader.UserAgent] = "MacLook-Weather-Widget";
-                d = js.Deserialize<Dictionary<string, object>>(wc.DownloadString(url));
-            }
+            var d = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(Download(url, null));
             var f = new Forecast { Place = p.Name, Gps = p.Gps, Celsius = p.Celsius, Fetched = DateTime.Now };
             var cur = (Dictionary<string, object>)d["current"];
             f.Temp = Num(cur["temperature_2m"]);
@@ -191,14 +199,7 @@ namespace MacLook
             if (p.Lat < 17 || p.Lat > 72 || p.Lon > -60 || p.Lon < -180) return;
             var ci = CultureInfo.InvariantCulture;
             string url = "https://api.weather.gov/alerts/active?point=" + p.Lat.ToString("0.00", ci) + "," + p.Lon.ToString("0.00", ci);
-            Dictionary<string, object> d;
-            using (var wc = new WebClient())
-            {
-                wc.Encoding = Encoding.UTF8;
-                wc.Headers[HttpRequestHeader.UserAgent] = "MacLook-Weather-Widget";
-                wc.Headers[HttpRequestHeader.Accept] = "application/geo+json";
-                d = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(wc.DownloadString(url));
-            }
+            var d = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(Download(url, "application/geo+json"));
             var rank = new Dictionary<string, int> { { "Extreme", 4 }, { "Severe", 3 }, { "Moderate", 2 }, { "Minor", 1 } };
             var found = new List<KeyValuePair<int, string>>();
             foreach (var feat in (ArrayList)d["features"])
@@ -220,13 +221,9 @@ namespace MacLook
         /// <summary>Find a typed city (Open-Meteo's geocoder, the same one Storm Central uses).</summary>
         public static StormCentral.Place Geocode(string city)
         {
-            ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072;
             string url = "https://geocoding-api.open-meteo.com/v1/search?count=1&language=en&format=json&name=" + Uri.EscapeDataString(city);
-            using (var wc = new WebClient())
             {
-                wc.Encoding = Encoding.UTF8;
-                wc.Headers[HttpRequestHeader.UserAgent] = "MacLook-Weather-Widget";
-                var d = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(wc.DownloadString(url));
+                var d = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(Download(url, null));
                 object res;
                 if (!d.TryGetValue("results", out res) || ((ArrayList)res).Count == 0) return null;
                 var r = (Dictionary<string, object>)((ArrayList)res)[0];
@@ -318,7 +315,7 @@ namespace MacLook
 
         // ---- layouts ----
 
-        private static string Deg(double t) { return Math.Round(t).ToString(CultureInfo.InvariantCulture) + "°"; }
+        private static string Deg(double t) { return Math.Round(t, MidpointRounding.AwayFromZero).ToString(CultureInfo.InvariantCulture) + "°"; }   // 56.5 shows as 57, as weather apps do
 
         private static UIElement PlaceLine(Forecast f, double size)
         {

@@ -119,6 +119,10 @@ namespace MacLook
         public static void Load()
         {
             LaunchpadPrefs.Load();
+            // Apps your Launchpad layout already refers to (pinned, hidden, renamed, used, own icon).
+            var known = new HashSet<string>(LaunchpadPrefs.Pinned.Concat(LaunchpadPrefs.Hidden).Concat(LaunchpadPrefs.Names.Keys).Concat(LaunchpadPrefs.Uses.Keys));
+            IconStyler.HasCustom("");   // read the custom-icon list here, not first on the loading thread
+            Func<AppEntry, bool> isKnown = a => known.Contains(a.Id) || IconStyler.HasCustom(a.Key);
             var t = new Thread(() =>
             {
                 var list = new List<AppEntry>();
@@ -145,8 +149,10 @@ namespace MacLook
                 // would put the same cached tile into Launchpad twice).
                 try
                 {
-                    // Same name twice: keep the Store copy, the one Windows keeps up to date.
-                    list = list.GroupBy(a => a.Name, StringComparer.OrdinalIgnoreCase).Select(g => g.OrderBy(a => a.Path.Contains("!") ? 0 : 1).First())
+                    // Same name twice: keep the one your layout already uses, else the Store copy, the one Windows
+                    // keeps up to date. (Claude's old installer leaves a shortcut behind with no icon.)
+                    list = list.GroupBy(a => a.Name, StringComparer.OrdinalIgnoreCase)
+                               .Select(g => g.OrderBy(a => isKnown(a) ? 0 : 1).ThenBy(a => a.Path.Contains("!") ? 0 : 1).First())
                                .GroupBy(a => a.Id).Select(g => g.First())
                                .OrderBy(a => a.Name, StringComparer.OrdinalIgnoreCase).ToList();
                     lock (sync) apps = list;
@@ -177,14 +183,6 @@ namespace MacLook
                     return !File.Exists(path) && !Directory.Exists(path) && Directory.Exists(System.IO.Path.GetPathRoot(path));
                 // A launcher link (steam://, uplay://, googleplaygames://...) that nothing on this PC can open any
                 // more: the launcher itself was uninstalled.
-                // An app id left behind by a Squirrel installer (com.squirrel.<folder>.<exe>): the app lived in
-                // %LocalAppData%\<folder>, so when that's gone the shortcut is dead. Claude's old installer is one.
-                if (path.StartsWith("com.squirrel.", StringComparison.OrdinalIgnoreCase))
-                {
-                    var parts = path.Split('.');
-                    if (parts.Length >= 4)
-                        return !Directory.Exists(System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), parts[2]));
-                }
                 int sep = path.IndexOf("://", StringComparison.Ordinal);
                 if (sep > 1)
                 {
