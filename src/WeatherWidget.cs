@@ -495,11 +495,11 @@ namespace MacLook
             return st;
         }
 
-        /// <summary>No place yet: point at Storm Central, or let you type a city.</summary>
-        private static UIElement NoPlace(WidgetSpec spec, bool preview)
+        /// <summary>No place yet: point at Storm Central, or let you type a city. (The Storm Central widget asks the same way.)</summary>
+        internal static UIElement NoPlace(WidgetSpec spec, bool preview, string title = "Weather")
         {
             var st = new StackPanel { Margin = new Thickness(16, 14, 16, 14) };
-            st.Children.Add(W.Text("Weather", 15, FontWeights.SemiBold));
+            st.Children.Add(W.Text(title, 15, FontWeights.SemiBold));
             var hint = W.Text(StormCentral.Installed ? "Pick a place in Storm Central, or type a city:" : "Type a city:", 12, FontWeights.Normal, 0.8);
             hint.TextWrapping = TextWrapping.Wrap;
             hint.Margin = new Thickness(0, 4, 0, 8);

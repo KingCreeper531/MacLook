@@ -1,0 +1,39 @@
+{
+ "storms": [
+  {
+   "id": "PAH-L1",
+   "etaMin": 18,
+   "arrivesAt": 1747432680000,
+   "level": 2,
+   "distanceKm": 24.3,
+   "headingDeg": 95,
+   "speedKt": 38,
+   "maxHailIn": 1.75,
+   "maxDbz": 66,
+   "tvs": null,
+   "meso": null,
+   "radar": "KPAH",
+   "stormId": "L1",
+   "lat": 37.1,
+   "lon": -89.3
+  },
+  {
+   "id": "PAH-K7",
+   "etaMin": 41,
+   "arrivesAt": 1747434060000,
+   "level": 4,
+   "distanceKm": 51.0,
+   "headingDeg": 70,
+   "speedKt": 45,
+   "maxHailIn": 2.5,
+   "maxDbz": 70,
+   "tvs": "TVS",
+   "meso": 9,
+   "radar": "KPAH",
+   "stormId": "K7",
+   "lat": 36.9,
+   "lon": -89.6
+  }
+ ],
+ "updated": "2025-05-16T21:40:00.000Z"
+}
