@@ -83,7 +83,12 @@ namespace MacLook
         public string AlertLevel = "";   // Extreme | Severe | Moderate | Minor
         public DateTime Fetched;
 
-        public class Hour { public string Label; public int Code; public bool Day; public double Temp; }
+        public class Hour
+        {
+            public string Label; public int Code; public bool Day; public double Temp;
+            public DateTime Time;    // drawn as "8PM" or "20" by the 12/24-hour setting at the time it's shown
+            public string Text { get { return Label == "Now" || Time == default(DateTime) ? Label : Settings.Clock24h ? Time.ToString("HH", CultureInfo.InvariantCulture) : Time.ToString("htt", CultureInfo.InvariantCulture).ToUpperInvariant(); } }
+        }
         public class DayF { public string Label; public int Code; public double Lo, Hi; public int Rain; }
     }
 
@@ -174,7 +179,7 @@ namespace MacLook
             {
                 DateTime t;
                 if (!DateTime.TryParse((string)ht[i], ci, DateTimeStyles.None, out t)) continue;
-                f.Hours.Add(new Forecast.Hour { Label = f.Hours.Count == 0 ? "Now" : (Settings.Clock24h ? t.ToString("HH", ci) : t.ToString("htt", ci).ToUpperInvariant()), Temp = Num(htemp[i]), Code = (int)Num(hcode[i]), Day = Num(hday[i]) > 0 });
+                f.Hours.Add(new Forecast.Hour { Label = f.Hours.Count == 0 ? "Now" : "", Time = t, Temp = Num(htemp[i]), Code = (int)Num(hcode[i]), Day = Num(hday[i]) > 0 });
             }
             var dd = (Dictionary<string, object>)d["daily"];
             var dt = (ArrayList)dd["time"];
@@ -267,7 +272,16 @@ namespace MacLook
         public override string[] Sizes { get { return new[] { "s", "m", "l" }; } }
 
         /// <summary>A city typed into the widget ("lat,lon,name,C|F") wins; otherwise Storm Central's place.</summary>
-        private static StormCentral.Place PlaceFor(WidgetSpec spec)
+        internal static StormCentral.Place PlaceFor(WidgetSpec spec)
+        {
+            var p = PlaceFromData(spec);
+            // °F or °C chosen in Settings wins over Storm Central's and the city's own.
+            if (p != null && Settings.TempUnit != "auto")
+                p = new StormCentral.Place { Lat = p.Lat, Lon = p.Lon, Name = p.Name, Gps = p.Gps, Kmh = p.Kmh, Celsius = Settings.TempUnit == "c" };
+            return p;
+        }
+
+        private static StormCentral.Place PlaceFromData(WidgetSpec spec)
         {
             if (spec.Data == "-") return null;   // "Choose a City…": show the box to type one
             if (!string.IsNullOrEmpty(spec.Data))
@@ -398,7 +412,7 @@ namespace MacLook
             foreach (var h in f.Hours.Take(6))
             {
                 var c = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center };
-                var l = W.Text(h.Label, 11, FontWeights.SemiBold, 0.75);
+                var l = W.Text(h.Text, 11, FontWeights.SemiBold, 0.75);
                 l.HorizontalAlignment = HorizontalAlignment.Center;
                 c.Children.Add(l);
                 var i = Icon(h.Code, h.Day, 20);

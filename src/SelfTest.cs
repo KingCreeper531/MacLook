@@ -166,6 +166,40 @@ namespace MacLook
                 Region.TestFirstDay = null;
                 Widgets.DataChanged(Widgets.Placed.First(x => x.Kind == "calendar" && x.Size == "l"), true);
             });
+            // Choices people make: a digital clock in 12 and 24 hours, a clock for another city, chosen world
+            // cities, and weather hours in 24 hours and °C.
+            bool keep24 = Settings.Clock24h;
+            string keepUnit = Settings.TempUnit;
+            Step(10, () => { Settings.Clock24h = false; Widgets.Add("clock", "s", "digital"); Widgets.Add("clock", "s", "analog,Tokyo"); Widgets.Add("clock", "m", "Mumbai,Berlin,São Paulo"); });
+            Step(900, () =>
+            {
+                var cl = Widgets.Placed.Where(x => x.Kind == "clock").ToList();
+                Shot(cl.First(x => x.Data == "digital").Window, "clock-digital-12h");
+                Shot(cl.First(x => x.Data == "analog,Tokyo").Window, "clock-tokyo");
+                Shot(cl.First(x => x.Data == "Mumbai,Berlin,São Paulo").Window, "clock-chosen-cities");
+                Settings.Clock24h = true;
+                Settings.TempUnit = "c";
+                Widgets.Refresh();
+            });
+            Step(900, () =>
+            {
+                Shot(Widgets.Placed.First(x => x.Data == "digital").Window, "clock-digital-24h");
+                var wm = Widgets.Placed.First(x => x.Kind == "weather" && x.Size == "m");
+                var p = WeatherWidget.PlaceFor(wm);
+                report.Add("settings: 24-hour clock, °C -> weather place in " + (p == null ? "?" : p.Celsius ? "C" : "F") +
+                           ", digital clock reads " + string.Join(" ", All<TextBlock>(Widgets.Placed.First(x => x.Data == "digital").Window).Select(t => t.Text).Where(t => t.Length > 0).ToArray()));
+                var hours = WeatherService.Fake;
+                if (parsed != null) { WeatherService.Fake = parsed; }
+            });
+            Step(1200, () =>
+            {
+                Shot(Widgets.Placed.First(x => x.Kind == "weather" && x.Size == "m").Window, "weather-24h");
+                Settings.Clock24h = keep24; Settings.TempUnit = keepUnit;
+                WeatherService.Fake = FakeWeather(2, true, false);
+                foreach (var w in Widgets.Placed.Where(x => x.Kind == "clock" && x.Data.Length > 0).ToList()) Widgets.Remove(w);
+                Widgets.Refresh();
+            });
+            Step(600, () => { });
             // Weather with no place yet: the city box.
             Step(300, () => Widgets.Add("weather", "m", "-"));
             Step(900, () => { var w = Widgets.Placed.Last(); Shot(w.Window, "weather-no-place"); Widgets.Remove(w); });

@@ -217,6 +217,8 @@ namespace MacLook
         public static bool ClockDay = true;
         public static bool ClockDate = true;
         public static bool Clock24h = System.Globalization.CultureInfo.CurrentCulture.DateTimeFormat.ShortTimePattern.Contains("H");   // starts as Windows' Region setting
+        public static string FirstDayOfWeek = "auto";    // auto (Windows' Region setting) | sunday | monday | saturday
+        public static string TempUnit = "auto";          // auto (Storm Central's, or the city's country) | f | c
         public static bool ClockSeconds = false;
         // Appearance
         public static string ThemeMode = "auto";      // auto | light | dark

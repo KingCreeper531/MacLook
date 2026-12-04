@@ -114,7 +114,7 @@ namespace MacLook
                 case "Date & Time":
                     var now = DateTime.Now;
                     page.Children.Add(Group(
-                        Row(now.ToString("dddd, MMMM d, yyyy", CultureInfo.InvariantCulture), now.ToString("h:mm tt", CultureInfo.InvariantCulture) + "  ·  " + TimeZoneInfo.Local.DisplayName, null),
+                        Row(now.ToString("dddd, MMMM d, yyyy", CultureInfo.InvariantCulture), Region.Time(now) + "  ·  " + TimeZoneInfo.Local.DisplayName, null),
                         Row("Set date and time", null, Link("Date & Time Settings…", "ms-settings:dateandtime")),
                         Row("Clock in the menu bar", null, Jump("Menu Bar…", "Menu Bar"))));
                     break;

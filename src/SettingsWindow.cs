@@ -686,8 +686,15 @@ namespace MacLook
             page.Children.Add(Group(
                 Row("Show the day of the week", null, Toggle(Settings.ClockDay, v => Settings.ClockDay = v)),
                 Row("Show the date", null, Toggle(Settings.ClockDate, v => Settings.ClockDate = v)),
-                Row("Use a 24-hour clock", null, Toggle(Settings.Clock24h, v => Settings.Clock24h = v)),
+                Row("Use a 24-hour clock", "Everywhere Mac Look shows a time: the menu bar, widgets, Notification Center, the screen saver.",
+                    Toggle(Settings.Clock24h, v => Settings.Clock24h = v)),
                 Row("Display the time with seconds", null, Toggle(Settings.ClockSeconds, v => Settings.ClockSeconds = v))));
+            page.Children.Add(Caption("Date & Units"));
+            page.Children.Add(Group(
+                Row("First day of the week", "For calendars and week numbers. Auto follows Windows' region.",
+                    Segmented(new[] { "Auto", "Sunday", "Monday", "Saturday" }, new[] { "auto", "sunday", "monday", "saturday" }, Settings.FirstDayOfWeek, v => Settings.FirstDayOfWeek = v)),
+                Row("Temperature", "For the Weather widget. Auto uses Storm Central's setting, or the city's country.",
+                    Segmented(new[] { "Auto", "°F", "°C" }, new[] { "auto", "f", "c" }, Settings.TempUnit, v => Settings.TempUnit = v))));
         }
 
         private void Appearance()

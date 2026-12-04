@@ -311,7 +311,7 @@ namespace MacLook
             var shot = ScreenCapture.Capture();
             if (shot == null) return;
             var now = DateTime.Now;
-            string name = "Screenshot " + now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + " at " + now.ToString("h.mm.ss tt", CultureInfo.InvariantCulture);
+            string name = "Screenshot " + now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + " at " + now.ToString(Settings.Clock24h ? "HH.mm.ss" : "h.mm.ss tt", CultureInfo.InvariantCulture);
             string dir = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
             var bmp = BitmapSource.Create(shot.W, shot.H, 96, 96, PixelFormats.Bgr32, null, shot.D, shot.W * 4);
             bmp.Freeze();

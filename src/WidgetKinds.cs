@@ -19,39 +19,124 @@ namespace MacLook
         public override string Description { get { return "The time here, or in cities around the world."; } }
         public override string Glyph { get { return ""; } }
 
-        private static readonly string[][] Cities =
+        // Cities to choose from, with their Windows time zones. Data for a small clock: "analog" or "digital",
+        // then a city (",Tokyo"); for the world clock: up to three cities ("Tokyo,London,Sydney"), or empty for
+        // three picked automatically in other time zones.
+        internal static readonly string[][] Cities =
         {
-            new[] { "New York", "Eastern Standard Time" }, new[] { "London", "GMT Standard Time" },
-            new[] { "Tokyo", "Tokyo Standard Time" }, new[] { "Los Angeles", "Pacific Standard Time" },
-            new[] { "Sydney", "AUS Eastern Standard Time" }, new[] { "Paris", "Romance Standard Time" }
+            new[] { "Honolulu", "Hawaiian Standard Time" }, new[] { "Anchorage", "Alaskan Standard Time" },
+            new[] { "Los Angeles", "Pacific Standard Time" }, new[] { "Denver", "Mountain Standard Time" },
+            new[] { "Chicago", "Central Standard Time" }, new[] { "Mexico City", "Central Standard Time (Mexico)" },
+            new[] { "New York", "Eastern Standard Time" }, new[] { "Toronto", "Eastern Standard Time" },
+            new[] { "São Paulo", "E. South America Standard Time" }, new[] { "London", "GMT Standard Time" },
+            new[] { "Paris", "Romance Standard Time" }, new[] { "Berlin", "W. Europe Standard Time" },
+            new[] { "Prague", "Central Europe Standard Time" }, new[] { "Cairo", "Egypt Standard Time" },
+            new[] { "Johannesburg", "South Africa Standard Time" }, new[] { "Moscow", "Russian Standard Time" },
+            new[] { "Dubai", "Arabian Standard Time" }, new[] { "Mumbai", "India Standard Time" },
+            new[] { "Bangkok", "SE Asia Standard Time" }, new[] { "Singapore", "Singapore Standard Time" },
+            new[] { "Beijing", "China Standard Time" }, new[] { "Seoul", "Korea Standard Time" },
+            new[] { "Tokyo", "Tokyo Standard Time" }, new[] { "Sydney", "AUS Eastern Standard Time" },
+            new[] { "Auckland", "New Zealand Standard Time" }
         };
+        private static readonly string[] AutoPicks = { "New York", "London", "Tokyo", "Los Angeles", "Sydney", "Paris" };
+
+        public override string DefaultData { get { return ""; } }
+
+        private static TimeZoneInfo Zone(string city)
+        {
+            var c = Cities.FirstOrDefault(x => x[0] == city);
+            if (c == null) return null;
+            try { return TimeZoneInfo.FindSystemTimeZoneById(c[1]); } catch { return null; }
+        }
+
+        private static bool Digital(WidgetSpec spec) { return (spec.Data ?? "").StartsWith("digital"); }
+        private static string SmallCity(WidgetSpec spec) { var p = (spec.Data ?? "").Split(','); return p.Length > 1 && p[1].Length > 0 ? p[1] : null; }
+        private static List<string> WorldCities(WidgetSpec spec)
+        {
+            return (spec.Data ?? "").Split(',').Select(x => x.Trim()).Where(x => x.Length > 0 && Zone(x) != null).Take(3).ToList();
+        }
 
         public override WidgetBody Build(WidgetSpec spec, bool preview)
         {
-            if (spec.Size == "m") return World();
+            if (spec.Size == "m") return World(WorldCities(spec));
+            string city = SmallCity(spec);
+            var zone = city == null ? null : Zone(city);
+            Func<DateTime> now = () => zone == null ? DateTime.Now : TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, zone);
+            if (Digital(spec)) return DigitalFace(city, now);
             var face = new Face(132, true);
             var g = new Grid();
             face.Root.HorizontalAlignment = HorizontalAlignment.Center;
             face.Root.VerticalAlignment = VerticalAlignment.Center;
             g.Children.Add(face.Root);
-            face.Set(DateTime.Now);
-            return new WidgetBody { Root = g, Tick = () => face.Set(DateTime.Now) };
+            if (city != null)
+            {
+                face.Root.VerticalAlignment = VerticalAlignment.Top;
+                face.Root.Margin = new Thickness(0, 6, 0, 0);
+                face.Root.Width = face.Root.Height = 132;
+                var label = W.Text(city, 11.5, FontWeights.SemiBold, 0.9);
+                label.HorizontalAlignment = HorizontalAlignment.Center;
+                label.VerticalAlignment = VerticalAlignment.Bottom;
+                label.Margin = new Thickness(0, 0, 0, 4);
+                g.Children.Add(label);
+                face.Root.LayoutTransform = new ScaleTransform(0.86, 0.86);
+            }
+            face.Set(now());
+            return new WidgetBody { Root = g, Tick = () => face.Set(now()) };
         }
 
-        private static WidgetBody World()
+        /// <summary>A big digital time ("14:05", or "2:05" with "PM"), by the 12/24-hour setting.</summary>
+        private static WidgetBody DigitalFace(string city, Func<DateTime> now)
+        {
+            var st = new StackPanel { VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
+            var top = W.Text("", 13, FontWeights.SemiBold);
+            top.SetResourceReference(TextBlock.ForegroundProperty, "Red");
+            top.HorizontalAlignment = HorizontalAlignment.Center;
+            st.Children.Add(top);
+            var row = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
+            var time = W.Text("", 46, FontWeights.Light);
+            var ampm = W.Text("", 15, FontWeights.SemiBold, 0.7);
+            ampm.VerticalAlignment = VerticalAlignment.Bottom;
+            ampm.Margin = new Thickness(4, 0, 0, 10);
+            row.Children.Add(time);
+            row.Children.Add(ampm);
+            st.Children.Add(row);
+            var date = W.Text("", 12, FontWeights.Normal, 0.6);
+            date.HorizontalAlignment = HorizontalAlignment.Center;
+            st.Children.Add(date);
+            Action set = () =>
+            {
+                var t = now();
+                var ci = CultureInfo.InvariantCulture;
+                top.Text = (city ?? t.ToString("dddd", ci)).ToUpperInvariant();
+                time.Text = t.ToString(Settings.Clock24h ? "HH:mm" : "h:mm", ci);
+                ampm.Text = Settings.Clock24h ? "" : t.ToString("tt", ci);
+                date.Text = city != null ? t.ToString("ddd, MMM d", ci) + Offset(t) : t.ToString("MMMM d", ci);
+            };
+            set();
+            return new WidgetBody { Root = st, Tick = set };
+        }
+
+        private static string Offset(DateTime there)
+        {
+            double hrs = Math.Round((there - DateTime.Now).TotalMinutes / 15) * 15 / 60.0;
+            return Math.Abs(hrs) < 0.01 ? "" : " · " + (hrs > 0 ? "+" : "") + hrs.ToString("0.##", CultureInfo.InvariantCulture) + "H";
+        }
+
+        private static WidgetBody World(List<string> chosen)
         {
             var here = TimeZoneInfo.Local;
             var zones = new List<KeyValuePair<string, TimeZoneInfo>> { new KeyValuePair<string, TimeZoneInfo>(LocalName(), here) };
             var now = DateTime.UtcNow;
-            foreach (var c in Cities)
+            foreach (var city in chosen.Count > 0 ? chosen : AutoPicks.ToList())
             {
                 if (zones.Count == 4) break;
-                TimeZoneInfo z;
-                try { z = TimeZoneInfo.FindSystemTimeZoneById(c[1]); } catch { continue; }
-                if (zones.Any(x => x.Value.GetUtcOffset(now) == z.GetUtcOffset(now))) continue;
-                zones.Add(new KeyValuePair<string, TimeZoneInfo>(c[0], z));
+                var z = Zone(city);
+                if (z == null) continue;
+                // Picked automatically: only cities in other time zones. Chosen ones always show.
+                if (chosen.Count == 0 && zones.Any(x => x.Value.GetUtcOffset(now) == z.GetUtcOffset(now))) continue;
+                zones.Add(new KeyValuePair<string, TimeZoneInfo>(city, z));
             }
-            var grid = new UniformGrid { Columns = 4, Margin = new Thickness(10, 12, 10, 10) };
+            var grid = new UniformGrid { Columns = Math.Max(2, zones.Count), Margin = new Thickness(10, 12, 10, 10) };
             var faces = new List<Action>();
             foreach (var z in zones)
             {
@@ -81,6 +166,56 @@ namespace MacLook
                 grid.Children.Add(st);
             }
             return new WidgetBody { Root = grid, Tick = () => { foreach (var f in faces) f(); } };
+        }
+
+        public override void AddMenuItems(ContextMenu menu, WidgetSpec spec)
+        {
+            if (spec.Size == "s")
+            {
+                string city = SmallCity(spec);
+                var analog = WidgetWindow.Item("Analog", () => { spec.Data = "analog" + (city != null ? "," + city : ""); Widgets.DataChanged(spec, true); });
+                analog.IsChecked = !Digital(spec);
+                var digital = WidgetWindow.Item("Digital", () => { spec.Data = "digital" + (city != null ? "," + city : ""); Widgets.DataChanged(spec, true); });
+                digital.IsChecked = Digital(spec);
+                menu.Items.Add(analog);
+                menu.Items.Add(digital);
+                var where = new MenuItem { Header = "City" };
+                var here = WidgetWindow.Item("Here (" + LocalName() + ")", () => { spec.Data = Digital(spec) ? "digital" : "analog"; Widgets.DataChanged(spec, true); });
+                here.IsChecked = city == null;
+                where.Items.Add(here);
+                foreach (var c in Cities)
+                {
+                    string name = c[0];
+                    var mi = WidgetWindow.Item(name, () => { spec.Data = (Digital(spec) ? "digital" : "analog") + "," + name; Widgets.DataChanged(spec, true); });
+                    mi.IsChecked = city == name;
+                    where.Items.Add(mi);
+                }
+                menu.Items.Add(where);
+            }
+            else
+            {
+                // Up to three cities next to yours; choosing a fourth replaces the last one.
+                var chosen = WorldCities(spec);
+                var parent = new MenuItem { Header = "Cities" };
+                var auto = WidgetWindow.Item("Automatic", () => { spec.Data = ""; Widgets.DataChanged(spec, true); });
+                auto.IsChecked = chosen.Count == 0;
+                parent.Items.Add(auto);
+                foreach (var c in Cities)
+                {
+                    string name = c[0];
+                    var mi = WidgetWindow.Item(name, () =>
+                    {
+                        var list = WorldCities(spec);
+                        if (list.Contains(name)) list.Remove(name);
+                        else { if (list.Count == 3) list.RemoveAt(2); list.Add(name); }
+                        spec.Data = string.Join(",", list.ToArray());
+                        Widgets.DataChanged(spec, true);
+                    });
+                    mi.IsChecked = chosen.Contains(name);
+                    parent.Items.Add(mi);
+                }
+                menu.Items.Add(parent);
+            }
         }
 
         /// <summary>Your city if Windows names one in the time zone ("(UTC-06:00) Central Time (US & Canada)" → "Central").</summary>
@@ -188,7 +323,27 @@ namespace MacLook
         /// <summary>Self-test: pretend the region starts weeks on this day.</summary>
         internal static DayOfWeek? TestFirstDay;
 
-        public static DayOfWeek FirstDay { get { return TestFirstDay ?? CultureInfo.CurrentCulture.DateTimeFormat.FirstDayOfWeek; } }
+        public static DayOfWeek FirstDay
+        {
+            get
+            {
+                if (TestFirstDay.HasValue) return TestFirstDay.Value;
+                switch (Settings.FirstDayOfWeek)
+                {
+                    case "sunday": return DayOfWeek.Sunday;
+                    case "monday": return DayOfWeek.Monday;
+                    case "saturday": return DayOfWeek.Saturday;
+                    default: return CultureInfo.CurrentCulture.DateTimeFormat.FirstDayOfWeek;
+                }
+            }
+        }
+
+        /// <summary>A time as the user wants it: "14:05" or "2:05 PM".</summary>
+        public static string Time(DateTime t, bool seconds = false)
+        {
+            var ci = CultureInfo.InvariantCulture;
+            return Settings.Clock24h ? t.ToString(seconds ? "HH:mm:ss" : "HH:mm", ci) : t.ToString(seconds ? "h:mm:ss tt" : "h:mm tt", ci);
+        }
 
         /// <summary>One-letter weekday names in the order the region's week runs.</summary>
         public static string[] Letters()
@@ -203,7 +358,9 @@ namespace MacLook
         public static int Week(DateTime d)
         {
             var f = CultureInfo.CurrentCulture.DateTimeFormat;
-            var rule = TestFirstDay.HasValue ? (TestFirstDay == DayOfWeek.Monday ? CalendarWeekRule.FirstFourDayWeek : CalendarWeekRule.FirstDay) : f.CalendarWeekRule;
+            // A first day chosen in Settings gets that day's usual numbering (Monday: ISO weeks).
+            bool chosen = TestFirstDay.HasValue || Settings.FirstDayOfWeek != "auto";
+            var rule = chosen ? (FirstDay == DayOfWeek.Monday ? CalendarWeekRule.FirstFourDayWeek : CalendarWeekRule.FirstDay) : f.CalendarWeekRule;
             return CultureInfo.InvariantCulture.Calendar.GetWeekOfYear(d, rule, FirstDay);
         }
     }

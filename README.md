@@ -12,8 +12,9 @@ A macOS-style desktop for Windows 11, rendered in liquid glass. One small `.exe`
   - **Weather** for the place set in Storm Central, or a city you type in: hourly and 5-day forecast, and severe-weather alerts in the US. Forecasts come from Open-Meteo and alerts from the National Weather Service. All that's sent is the place: your location rounded to about a kilometre, or the city name you type to find it.
   - **Claude**: ask from the desktop and the Claude app opens with your question, or jump to Claude Code or Cowork. Uses the web if the app isn't installed.
   - **Ask AI**: one box for Claude, ChatGPT, Gemini, Copilot, Perplexity and Ollama. Gemini and Copilot can't be handed a question in a link, so it's copied for you to paste.
-  - **Ollama**: answers from a model on your own PC, typed out as it thinks, with nothing sent anywhere.
-  - **Clock** (analog or world clock), **Calendar**, and **App Shortcut** for any app you like.
+  - **Local AI**: answers from a model on your own PC through Ollama, with nothing sent anywhere. If Ollama isn't set up yet, it walks you through it and picks the model that suits your PC's graphics card, memory and free space.
+  - **Clock** (analog or digital, here or any city, or a world clock with the cities you choose), **Calendar**, and **App Shortcut** for any app you like.
+- **Your region, your way**: 12- or 24-hour time, the first day of the week, and °F or °C all start from your Windows region settings and can be changed in System Settings → Menu Bar.
 - **Mission Control** (Ctrl+Alt+Up): every open window as a live thumbnail that flies out from where it really is, with a Spaces strip of your Windows virtual desktops along the top.
 - **Spotlight** (Alt+Space): Apps, Files, Actions and Clipboard tabs, a calculator and web search. Clipboard history stays in memory only and skips passwords that apps mark as private.
 - **Control Center** and **Notification Center** with display brightness (laptop screens and DDC/CI monitors), volume, dark mode, Stage Manager, media controls, a calendar and more.
