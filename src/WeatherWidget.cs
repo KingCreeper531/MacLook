@@ -538,7 +538,7 @@ namespace MacLook
 
         // ---- the sky behind it, and the icons ----
 
-        private static Brush Sky(int code, bool day)
+        internal static Brush Sky(int code, bool day)
         {
             string a, b;
             if (code >= 95) { a = "#2A2D45"; b = "#4A3E66"; }

@@ -1,0 +1,27 @@
+{
+ "latitude": 35.2,
+ "longitude": -97.4,
+ "generationtime_ms": 0.2,
+ "utc_offset_seconds": -21600,
+ "timezone": "America/Chicago",
+ "timezone_abbreviation": "CST",
+ "elevation": 357.0,
+ "current_units": {
+  "time": "iso8601",
+  "interval": "seconds",
+  "us_aqi": "USAQI",
+  "pm2_5": "\u03bcg/m\u00b3",
+  "pm10": "\u03bcg/m\u00b3",
+  "ozone": "\u03bcg/m\u00b3",
+  "uv_index": ""
+ },
+ "current": {
+  "time": "2026-12-04T12:00",
+  "interval": 3600,
+  "us_aqi": 42,
+  "pm2_5": 8.4,
+  "pm10": 15.1,
+  "ozone": 61.0,
+  "uv_index": 2.35
+ }
+}
