@@ -569,6 +569,13 @@ namespace MacLook
                 Row("Show indicators for open apps", null, Toggle(Settings.ShowIndicators, v => Settings.ShowIndicators = v)),
                 Row("Animate opening apps", "Icons bounce while an app starts.", Toggle(Settings.BounceOnLaunch, v => Settings.BounceOnLaunch = v))));
 
+            page.Children.Add(Caption("Folders and files"));
+            page.Children.Add(Group(
+                Row("Show folders in the Dock as", "Click a folder like Downloads to see its newest files. Automatic fans out a few and shows a grid for many.",
+                    Segmented(new[] { "Automatic", "Fan", "Grid" }, new[] { "auto", "fan", "grid" }, Settings.StackView, v => Settings.StackView = v)),
+                Row("Quick Look", "Select a file in File Explorer and press Space to preview it. Space or Esc closes it; the arrow keys move to the next file.",
+                    Toggle(Settings.QuickLook, v => { Settings.QuickLook = v; if (!v) QuickLook.Stop(); }))));
+
             page.Children.Add(Caption("Widgets"));
             page.Children.Add(Group(
                 Row("Show widgets on desktop", "Weather from Storm Central, Claude and other AI, clocks and more, sitting on the desktop under your windows. Drag to move them, right-click to resize or remove.",
@@ -691,6 +698,8 @@ namespace MacLook
                 Row("Show app menus", "File, Edit, View, Window and Help.", Toggle(Settings.ShowAppMenus, v => Settings.ShowAppMenus = v)),
                 Row("Show Wi-Fi", null, Toggle(Settings.ShowWifi, v => Settings.ShowWifi = v)),
                 Row("Show Sound", null, Toggle(Settings.ShowSound, v => Settings.ShowSound = v)),
+                Row("Show Battery", "Laptops and tablets only.", Toggle(Settings.ShowBattery, v => Settings.ShowBattery = v)),
+                Row("Show battery percentage", null, Toggle(Settings.BatteryPercent, v => Settings.BatteryPercent = v)),
                 Row("Show Spotlight", null, Toggle(Settings.ShowSearch, v => Settings.ShowSearch = v)),
                 Row("Live Activities", "A pill next to the status icons while music plays or a timer runs. Right-click the clock to start a timer.",
                     Toggle(Settings.LiveActivities, v => Settings.LiveActivities = v))));

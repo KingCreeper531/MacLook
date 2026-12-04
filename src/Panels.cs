@@ -79,6 +79,8 @@ namespace MacLook
         }
 
         protected virtual void OnOpening() { }
+        /// <summary>Where the panel grows from as it opens: the top (menu bar panels) or the bottom (Dock stacks).</summary>
+        protected virtual Point GrowFrom { get { return new Point(0.5, 0); } }
         protected virtual void Place() { }
         protected virtual void OnShown() { }
 
@@ -166,15 +168,16 @@ namespace MacLook
             var fe = Content as FrameworkElement;
             if (fe == null) return;
             var st = new ScaleTransform(0.96, 0.96);
-            var drop = new TranslateTransform(0, -8);
+            double d0 = GrowFrom.Y > 0.5 ? 8 : -8;
+            var drop = new TranslateTransform(0, d0);
             var group = new TransformGroup();
             group.Children.Add(st);
             group.Children.Add(drop);
-            fe.RenderTransformOrigin = new Point(0.5, 0);
+            fe.RenderTransformOrigin = GrowFrom;
             fe.RenderTransform = group;
             var ease = new BackEase { Amplitude = 0.3, EasingMode = EasingMode.EaseOut };
             var dur = TimeSpan.FromMilliseconds(190);
-            drop.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(-8, 0, dur) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
+            drop.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(d0, 0, dur) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
             st.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(0.96, 1, dur) { EasingFunction = ease });
             st.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.96, 1, dur) { EasingFunction = ease });
         }

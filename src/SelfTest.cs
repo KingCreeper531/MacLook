@@ -745,6 +745,185 @@ namespace MacLook
                 report.Add("hidden from Spotlight on this PC (" + AppCatalog.All.Count(AppCatalog.IsJunk) + "): " +
                            string.Join(", ", AppCatalog.All.Where(AppCatalog.IsJunk).Select(x => x.Name).OrderBy(x => x).ToArray()));
             });
+            MacPieces();
+        }
+
+        /// <summary>The menu bar battery (made-up laptops), Dock Stacks and Quick Look, on files made up for the test.</summary>
+        private static void MacPieces()
+        {
+            var states = new[]
+            {
+                new object[] { 76, false, false, 192, true, "battery-76" },
+                new object[] { 14, false, false, 25, false, "battery-low" },
+                new object[] { 54, true, true, -1, true, "battery-charging" },
+                new object[] { 100, false, true, -1, false, "battery-full" },
+            };
+            foreach (var st in states)
+            {
+                var v = st;
+                Step(10, () =>
+                {
+                    PowerState.Fake = new PowerState { HasBattery = true, Percent = (int)v[0], Charging = (bool)v[1], PluggedIn = (bool)v[2], MinutesLeft = (int)v[3] };
+                    Settings.BatteryPercent = (bool)v[4];
+                    Program.MenuBar.ApplySettings();
+                });
+                Step(500, () =>
+                {
+                    Shot(Program.MenuBar, "menubar-" + (string)v[5]);
+                    report.Add("  " + (string)v[5] + ": shown " + Program.MenuBar.BatteryShown + ", menu: " + string.Join(" | ", Program.MenuBar.BatteryMenuText()));
+                });
+            }
+            Step(10, () => { PowerState.Fake = new PowerState { HasBattery = false }; Program.MenuBar.ApplySettings(); });
+            Step(300, () =>
+            {
+                report.Add("battery on a desktop PC: " + (Program.MenuBar.BatteryShown ? "SHOWN" : "hidden"));
+                if (Program.MenuBar.BatteryShown) errors.Add("battery shown on a PC without one");
+                PowerState.Fake = null; Settings.BatteryPercent = false; Program.MenuBar.ApplySettings();
+            });
+
+            // Made-up files: a few for a fan, many for a grid.
+            string files = Path.Combine(dir, "files");
+            string few = Path.Combine(files, "Downloads"), many = Path.Combine(files, "Documents");
+            Step(10, () =>
+            {
+                Directory.CreateDirectory(few); Directory.CreateDirectory(many);
+                var made = new List<string>
+                {
+                    FakePicture(Path.Combine(few, "Sunset over the bay.png"), 1600, 1000, Colors.OrangeRed, Colors.MidnightBlue),
+                    FakeText(Path.Combine(few, "notes.txt"), "Groceries\n- oat milk\n- coffee beans\n- lemons\n\nCall the dentist on Thursday.\n"),
+                    FakeText(Path.Combine(few, "Program.cs"), "using System;\n\nnamespace Hello\n{\n    internal static class Program\n    {\n        private static void Main()\n        {\n            Console.WriteLine(\"Hello, world!\");\n        }\n    }\n}\n"),
+                    FakeBytes(Path.Combine(few, "Invoice 2026-11.pdf"), 48213),
+                    FakeBytes(Path.Combine(few, "Project Files.zip"), 3400000),
+                    FakeWave(Path.Combine(few, "Voice memo.wav")),
+                    FakePicture(Path.Combine(few, "Mountains.jpg"), 1200, 1600, Colors.SeaGreen, Colors.LightSkyBlue),
+                };
+                made.Add(Path.Combine(few, "Photos"));
+                Directory.CreateDirectory(made.Last());
+                FakePicture(Path.Combine(made.Last(), "a.png"), 300, 200, Colors.Gold, Colors.Purple);
+                FakeBytes(Path.Combine(few, "big-download.zip.crdownload"), 100);   // half-finished: never shown
+                var t = DateTime.UtcNow.AddHours(-2);
+                for (int i = 0; i < made.Count; i++)
+                {
+                    if (Directory.Exists(made[i])) Directory.SetCreationTimeUtc(made[i], t.AddMinutes(i));
+                    else File.SetCreationTimeUtc(made[i], t.AddMinutes(i));
+                }
+                for (int i = 0; i < 26; i++)
+                {
+                    string f = i % 3 == 0 ? FakePicture(Path.Combine(many, "Scan " + (i + 1) + ".png"), 400, 300, Color.FromRgb((byte)(40 + i * 8), 90, 160), Colors.White)
+                             : i % 3 == 1 ? FakeText(Path.Combine(many, "Chapter " + (i + 1) + ".md"), "# Chapter " + (i + 1) + "\n\nOnce upon a time…\n")
+                             : FakeBytes(Path.Combine(many, "Spreadsheet " + (i + 1) + ".xlsx"), 20000 + i * 1000);
+                    File.SetCreationTimeUtc(f, t.AddMinutes(i));
+                }
+                var recent = StackPopup.Recent(few, 60);
+                report.Add("stack Downloads, newest first: " + string.Join(", ", recent.Select(x => x.Name).ToArray()));
+                if (recent.Any(x => x.Name.EndsWith(".crdownload"))) errors.Add("stack shows a half-finished download");
+            });
+            StackPopup stack = null;
+            Func<Rect> dockIcon = () =>
+            {
+                var d = Program.Dock;
+                return new Rect(d.Left + d.ActualWidth / 2 - 28, d.Top + d.ActualHeight - 76, 56, 56);
+            };
+            Step(10, () => { stack = new StackPopup(); StackPopup.TestView = null; stack.ShowFor(few, "Downloads", dockIcon()); });
+            Step(1600, () => { Shot(stack, "stack-fan"); report.Add("stack Downloads: " + (stack.IsFan ? "fan" : "grid")); stack.HidePanel(); });
+            Step(400, () => stack.ShowFor(many, "Documents", dockIcon()));
+            Step(1800, () => { Shot(stack, "stack-grid"); report.Add("stack Documents: " + (stack.IsFan ? "fan" : "grid")); stack.HidePanel(); });
+            Step(400, () => { StackPopup.TestView = "grid"; stack.ShowFor(few, "Downloads", dockIcon()); });
+            Step(1600, () => { Shot(stack, "stack-few-as-grid"); stack.HidePanel(); StackPopup.TestView = null; });
+            Step(400, () => { var empty = Path.Combine(files, "Empty"); Directory.CreateDirectory(empty); stack.ShowFor(empty, "Empty", dockIcon()); });
+            Step(900, () => { Shot(stack, "stack-empty"); stack.HidePanel(); });
+
+            // Quick Look on each kind of file.
+            var looks = new[]
+            {
+                new[] { "Sunset over the bay.png", "quicklook-picture", "1" },
+                new[] { "Mountains.jpg", "quicklook-tall-picture", "3" },
+                new[] { "Program.cs", "quicklook-code", "1" },
+                new[] { "notes.txt", "quicklook-text", "1" },
+                new[] { "Invoice 2026-11.pdf", "quicklook-pdf", "1" },
+                new[] { "Project Files.zip", "quicklook-zip", "1" },
+                new[] { "Voice memo.wav", "quicklook-sound", "1" },
+                new[] { "Photos", "quicklook-folder", "1" },
+            };
+            foreach (var l in looks)
+            {
+                var v = l;
+                Step(10, () => QuickLook.Show(Path.Combine(few, v[0]), int.Parse(v[2])));
+                Step(900, () => { Shot(QuickLook.Window, v[1]); report.Add("  " + v[1] + ": " + QuickLook.Window.ActualWidth.ToString("0") + "x" + QuickLook.Window.ActualHeight.ToString("0")); });
+            }
+            // Keys: with no Explorer in front, Space is never taken; an open preview just closes and the key goes on.
+            Step(10, () =>
+            {
+                var ui = Application.Current.Dispatcher;
+                bool taken = QuickLook.Key(0x20, true, ui);
+                report.Add("quick look, Space outside Explorer while open: " + (taken ? "TAKEN" : "passed on"));
+                if (taken) errors.Add("quick look took a Space outside File Explorer");
+            });
+            Step(400, () =>
+            {
+                report.Add("  and it closed: " + !QuickLook.IsOpen);
+                if (QuickLook.IsOpen) errors.Add("quick look stayed open after Space elsewhere");
+                bool taken = QuickLook.Key(0x20, true, Application.Current.Dispatcher);
+                report.Add("quick look, Space outside Explorer while closed: " + (taken ? "TAKEN" : "passed on"));
+                if (taken) errors.Add("quick look took a Space outside File Explorer");
+                QuickLook.Show(Path.Combine(few, "notes.txt"));
+            });
+            Step(400, () => QuickLook.Close());
+            Step(600, () =>
+            {
+                report.Add("quick look after close: " + (QuickLook.IsOpen ? "STILL OPEN" : "closed"));
+                if (QuickLook.IsOpen) errors.Add("quick look stayed open");
+                report.Add("quick look kinds: " + QuickLookWindow.Readable("CompressedFolder") + ", " + QuickLookWindow.Readable("PDF Document") + ", " + QuickLookWindow.Readable("JPEG"));
+                report.Add("quick look sizes: " + QuickLookWindow.Size(512) + ", " + QuickLookWindow.Size(48213) + ", " + QuickLookWindow.Size(3400000) + ", " + QuickLookWindow.Size(7300000000));
+            });
+        }
+
+        private static string FakePicture(string path, int w, int h, Color a, Color b)
+        {
+            var dv = new DrawingVisual();
+            using (var dc = dv.RenderOpen())
+            {
+                dc.DrawRectangle(new LinearGradientBrush(a, b, 90), null, new Rect(0, 0, w, h));
+                dc.DrawEllipse(new SolidColorBrush(Color.FromArgb(200, 255, 230, 160)), null, new Point(w * 0.68, h * 0.4), w * 0.11, w * 0.11);
+                var hill = new StreamGeometry();
+                using (var g = hill.Open())
+                {
+                    g.BeginFigure(new Point(0, h), true, true);
+                    g.LineTo(new Point(0, h * 0.7), false, false);
+                    g.BezierTo(new Point(w * 0.3, h * 0.5), new Point(w * 0.6, h * 0.85), new Point(w, h * 0.62), false, false);
+                    g.LineTo(new Point(w, h), false, false);
+                }
+                dc.DrawGeometry(new SolidColorBrush(Color.FromArgb(220, 20, 30, 40)), null, hill);
+            }
+            var rtb = new RenderTargetBitmap(w, h, 96, 96, PixelFormats.Pbgra32);
+            rtb.Render(dv);
+            BitmapEncoder enc = path.EndsWith(".jpg") ? (BitmapEncoder)new JpegBitmapEncoder { QualityLevel = 90 } : new PngBitmapEncoder();
+            enc.Frames.Add(BitmapFrame.Create(rtb));
+            using (var fs = File.Create(path)) enc.Save(fs);
+            return path;
+        }
+
+        private static string FakeText(string path, string text) { File.WriteAllText(path, text); return path; }
+
+        private static string FakeBytes(string path, int n)
+        {
+            var b = new byte[n];
+            new Random(n).NextBytes(b);
+            File.WriteAllBytes(path, b);
+            return path;
+        }
+
+        private static string FakeWave(string path)
+        {
+            const int rate = 8000, n = rate;   // one second of a quiet tone
+            using (var w = new BinaryWriter(File.Create(path)))
+            {
+                w.Write(System.Text.Encoding.ASCII.GetBytes("RIFF")); w.Write(36 + n * 2); w.Write(System.Text.Encoding.ASCII.GetBytes("WAVEfmt "));
+                w.Write(16); w.Write((short)1); w.Write((short)1); w.Write(rate); w.Write(rate * 2); w.Write((short)2); w.Write((short)16);
+                w.Write(System.Text.Encoding.ASCII.GetBytes("data")); w.Write(n * 2);
+                for (int i = 0; i < n; i++) w.Write((short)(Math.Sin(i * 2 * Math.PI * 440 / rate) * 3000));
+            }
+            return path;
         }
 
         private static void Panel(GlassPanel p, string name)

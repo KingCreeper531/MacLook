@@ -85,6 +85,33 @@ namespace MacLook
             finally { if (o != null) Marshal.ReleaseComObject(o); }
         }
 
+        private static readonly Dictionary<string, BitmapSource> thumbs = new Dictionary<string, BitmapSource>();
+
+        private static string ThumbKey(string path, int size)
+        {
+            long t = 0;
+            try { t = System.IO.File.Exists(path) ? System.IO.File.GetLastWriteTimeUtc(path).Ticks : 0; } catch { }
+            return path.ToLowerInvariant() + "|" + size + "|" + t;
+        }
+
+        /// <summary>A file's thumbnail (a photo shows the photo) or else its icon. Safe from any STA thread.</summary>
+        public static BitmapSource Thumb(string path, int size)
+        {
+            if (string.IsNullOrEmpty(path)) return null;
+            string key = ThumbKey(path, size);
+            BitmapSource bs;
+            lock (thumbs) if (thumbs.TryGetValue(key, out bs)) return bs;
+            bs = Load(path, size, SIIGBF_RESIZETOFIT) ?? Load(path, size, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK);
+            if (bs != null) lock (thumbs) { if (thumbs.Count > 400) thumbs.Clear(); thumbs[key] = bs; }
+            return bs;
+        }
+
+        public static BitmapSource CachedThumb(string path, int size)
+        {
+            BitmapSource bs;
+            lock (thumbs) return thumbs.TryGetValue(ThumbKey(path, size), out bs) ? bs : null;
+        }
+
         private static BitmapSource FromHBitmap(IntPtr hbm)
         {
             BITMAP bm;

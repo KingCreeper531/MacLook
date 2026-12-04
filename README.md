@@ -4,8 +4,10 @@ A macOS-style desktop for Windows 11, rendered in liquid glass. One small `.exe`
 
 ## Features
 
-- **Menu bar** with the active app's name, File / Edit / View / Window / Help menus that drive the app you're in, Wi-Fi and Sound drop-downs, Spotlight, Control Center and a clock. Transparent like macOS Tahoe (its text turns dark over light wallpapers), or a Liquid Glass bar.
+- **Menu bar** with the active app's name, File / Edit / View / Window / Help menus that drive the app you're in, a battery on laptops (with the percentage if you like), Wi-Fi and Sound drop-downs, Spotlight, Control Center and a clock. Transparent like macOS Tahoe (its text turns dark over light wallpapers), or a Liquid Glass bar.
 - **Dock** with spring-physics magnification, bounce on launch, open-app dots, Downloads and Recycle Bin. It auto-hides over your windows, pops up when your mouse touches the bottom edge, and stays up when nothing covers it.
+- **Stacks**: click Downloads (or any folder) in the Dock and its newest files fan out above it with thumbnails, or open as a grid when there are many. Right-click the folder to pick Fan or Grid.
+- **Quick Look**: select a file in File Explorer and press Space to preview it: photos, text and code, videos and music, and the size and dates of everything else. Space or Esc closes it, and the arrow keys move to the next file. Space works as normal while you're renaming or typing in a box.
 - **Liquid glass** everywhere: the dock, menu bar, menus and panels frost and bend what's behind them, with curved, refracting edges and light catching the rim. The Dock, menu bar and System Settings follow what's really behind them (live wallpapers too), and a **Liquid Glass** slider in Control Center goes from crystal clear to frosted.
 - **Launchpad**: tap the Windows key for pages of apps (7 × 5, page dots, swipe / scroll / arrow keys to flip), with search. Shortcuts to apps you've uninstalled are left out.
 - **Desktop widgets** in Small, Medium and Large, on glass that comes from your wallpaper. They sit on the desktop behind your windows and fade back while an app is in front. Drag them around, right-click to resize or remove, and add more from **Edit Widgets…** (Notification Center or System Settings → Desktop & Dock).

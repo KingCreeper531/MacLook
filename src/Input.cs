@@ -100,7 +100,7 @@ namespace MacLook
 
     /// <summary>
     /// Keyboard hook: makes a lone tap of the Windows key open Launchpad instead of Start
-    /// (Win+anything shortcuts are untouched), and drives the Alt+Tab window switcher.
+    /// (Win+anything shortcuts are untouched), drives the Alt+Tab window switcher, and hands Space in File Explorer to Quick Look.
     /// </summary>
     internal static class WinKey
     {
@@ -198,7 +198,7 @@ namespace MacLook
                     {
                         int msg = wParam.ToInt32();
                         bool down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN, up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
-                        if (SwitcherKey(k, down, up) || WindowsKey(k, down, up)) return new IntPtr(1);
+                        if (SwitcherKey(k, down, up) || WindowsKey(k, down, up) || QuickLook.Key(k.vkCode, down, ui)) return new IntPtr(1);
                     }
                 }
             }

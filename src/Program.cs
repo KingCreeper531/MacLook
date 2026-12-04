@@ -393,6 +393,7 @@ namespace MacLook
             Try(StageManager.Stop);
             Try(ScreenSaver.Stop);
             Try(MacLock.Stop);
+            Try(QuickLook.Stop);
             Try(NowPlaying.Stop);
             Try(AudioMeter.Close);
             Try(Tiling.Stop);

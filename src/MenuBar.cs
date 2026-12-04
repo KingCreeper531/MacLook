@@ -94,12 +94,49 @@ namespace MacLook
             // Live Activity pill, left of the status icons (inserted after the indexes above are taken).
             livePill = new LivePill(b => Open(b, LiveTimer.Menu()));
             right.Children.Insert(0, livePill);
+            // Battery, left of Wi-Fi like a Mac; only on PCs that have one.
+            battery = new BatteryIcon();
+            batteryItem = Item(battery, b => Open(b, BatteryMenu()));
+            right.Children.Insert(right.Children.IndexOf(wifiItem), batteryItem);
             ApplySettings();
             UpdateNetwork();
         }
 
         private readonly List<UIElement> appMenuItems = new List<UIElement>();
         private UIElement wifiItem, soundItem, searchItem;
+        private BatteryIcon battery;
+        private Border batteryItem;
+
+        private void UpdateBattery()
+        {
+            if (battery == null) return;
+            bool has = battery.Update();
+            batteryItem.Visibility = has && Settings.ShowBattery ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        internal bool BatteryShown { get { return batteryItem != null && batteryItem.Visibility == Visibility.Visible; } }
+
+        /// <summary>Self-test: what the battery menu says.</summary>
+        internal string[] BatteryMenuText()
+        {
+            return BatteryMenu().Items.OfType<MenuItem>().Select(m => (m.IsChecked ? "✓ " : "") + m.Header).ToArray();
+        }
+
+        private ContextMenu BatteryMenu()
+        {
+            var s = PowerState.Now();
+            var head = MI("Battery", null, null);
+            head.FontWeight = FontWeights.SemiBold;
+            var pctItem = MI("Show Percentage", null, () => { Settings.BatteryPercent = !Settings.BatteryPercent; Settings.Save(); UpdateBattery(); });
+            pctItem.IsChecked = Settings.BatteryPercent;
+            return Menu(
+                head,
+                MI(s.Percent + "%  ·  " + s.Status(), null, null),
+                MI("Power Source: " + (s.PluggedIn ? "Power Adapter" : "Battery"), null, null),
+                null,
+                pctItem,
+                MI("Battery Settings…", null, () => Launcher.Open("ms-settings:batterysaver")));
+        }
         private LivePill livePill;
 
         /// <summary>Show/hide menu bar items and re-format the clock from Settings.</summary>
@@ -110,6 +147,7 @@ namespace MacLook
             wifiItem.Visibility = Settings.ShowWifi ? Visibility.Visible : Visibility.Collapsed;
             searchItem.Visibility = Settings.ShowSearch ? Visibility.Visible : Visibility.Collapsed;
             soundItem.Visibility = Settings.ShowSound ? Visibility.Visible : Visibility.Collapsed;
+            UpdateBattery();
             UpdateClock();
             ApplyGlass();
         }
@@ -627,7 +665,7 @@ namespace MacLook
         private void SlowTick()
         {
             UpdateClock();
-            if (DateTime.Now.Second % 10 == 0) UpdateNetwork();
+            if (DateTime.Now.Second % 10 == 0) { UpdateNetwork(); UpdateBattery(); }
             WindowAnimator.RefreshForeground();
             Program.Dock.Refresh();
         }

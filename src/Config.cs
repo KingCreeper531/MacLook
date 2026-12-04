@@ -214,6 +214,10 @@ namespace MacLook
         public static bool ShowWifi = true;
         public static bool ShowSearch = true;
         public static bool ShowSound = true;
+        public static string StackView = "auto";          // Dock folders: auto (fan for a few files, grid for many) | fan | grid
+        public static bool QuickLook = true;               // Space on a file in File Explorer previews it
+        public static bool ShowBattery = true;            // laptops: the battery in the menu bar
+        public static bool BatteryPercent = false;        // and its percentage beside it
         public static bool ClockDay = true;
         public static bool ClockDate = true;
         public static bool Clock24h = System.Globalization.CultureInfo.CurrentCulture.DateTimeFormat.ShortTimePattern.Contains("H");   // starts as Windows' Region setting

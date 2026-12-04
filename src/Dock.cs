@@ -791,6 +791,7 @@ namespace MacLook
                 return;
             }
             if (string.IsNullOrEmpty(it.LaunchTarget)) return;
+            if (IsStack(it)) { OpenStack(it); return; }
             if (Settings.MacSettingsForWindows && it.LaunchTarget.IndexOf("immersivecontrolpanel", StringComparison.OrdinalIgnoreCase) >= 0)
             {
                 Program.SettingsWin.Open("General");
@@ -808,6 +809,34 @@ namespace MacLook
             }
             Launcher.Open(it.LaunchTarget, it.Args);
         }
+
+        /// <summary>Any folder in the Dock (Downloads, or one you added) opens as a Stack, like a Mac.</summary>
+        private static bool IsStack(DockItem it)
+        {
+            if (it.IsTrash || it.IsBuiltin || string.IsNullOrEmpty(it.LaunchTarget)) return false;
+            try { return Directory.Exists(it.LaunchTarget); } catch { return false; }
+        }
+
+        private StackPopup stack;
+
+        internal StackPopup OpenStack(DockItem it)
+        {
+            if (stack != null && stack.IsVisible) { stack.HidePanel(); return stack; }
+            if (stack == null) stack = new StackPopup();
+            Rect r;
+            try
+            {
+                var src = PresentationSource.FromVisual(it.Img);
+                double s = src == null ? 1 : src.CompositionTarget.TransformToDevice.M11;
+                var p0 = it.Img.PointToScreen(new Point(0, 0));
+                r = new Rect(p0.X / s, p0.Y / s, it.Img.ActualWidth, it.Img.ActualHeight);
+            }
+            catch { r = new Rect(SystemParameters.PrimaryScreenWidth / 2, SystemParameters.PrimaryScreenHeight - 80, 48, 48); }
+            stack.ShowFor(it.LaunchTarget, it.Name, r);
+            return stack;
+        }
+
+        internal DockItem FolderItem() { return items.FirstOrDefault(IsStack); }
 
         private void Bounce(DockItem it)
         {
@@ -838,9 +867,17 @@ namespace MacLook
                 m.Items.Add(new Separator());
                 m.Items.Add(MI("Empty Recycle Bin", trashFull ? new Action(() => Native.SHEmptyRecycleBin(hwnd, null, 0)) : null));
             }
-            else if (it.IsFolder)
+            else if (it.IsFolder || IsStack(it))
             {
-                m.Items.Add(MI("Open", () => Launcher.Open(it.LaunchTarget)));
+                m.Items.Add(MI("Open in File Explorer", () => Launcher.Open(it.LaunchTarget)));
+                m.Items.Add(new Separator());
+                foreach (var v in new[] { new[] { "auto", "Automatic" }, new[] { "fan", "Fan" }, new[] { "grid", "Grid" } })
+                {
+                    string val = v[0];
+                    var vi = MI("View as " + v[1], () => { Settings.StackView = val; Settings.Save(); });
+                    vi.IsChecked = Settings.StackView == val;
+                    m.Items.Add(vi);
+                }
             }
             else
             {
