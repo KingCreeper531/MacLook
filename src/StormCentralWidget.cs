@@ -2,23 +2,22 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
-using System.IO;
 using System.Linq;
 using System.Net;
-using System.Text;
 using System.Threading;
 using System.Web.Script.Serialization;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
-using System.Windows.Media.Imaging;
+using System.Windows.Media.Animation;
 using System.Windows.Shapes;
 
 namespace MacLook
 {
     /// <summary>
     /// What Storm Central knows about a place right now: the warnings out for it, today's severe-storm risk,
-    /// storms on radar heading for it, the radar around it, and Storm Central's newest story.
+    /// the storm cells on radar around it (and which are heading for it), the air, and Storm Central's newest story.
+    /// The forecast itself comes from the Weather widget's service, so the two share one download.
     /// </summary>
     internal class StormStatus
     {
@@ -28,34 +27,46 @@ namespace MacLook
         public List<Alert> Alerts = new List<Alert>();
         /// <summary>The Storm Prediction Center's Day 1 category at the place: TSTM, MRGL, SLGT, ENH, MDT, HIGH; null for none.</summary>
         public string Risk;
+        /// <summary>Storms heading for the place within the hour (Storm Central's storm tracking), soonest first.</summary>
         public List<Storm> Storms = new List<Storm>();
+        /// <summary>Every storm cell on radar within StormCentralService.ScopeKm of the place.</summary>
+        public List<Cell> Cells = new List<Cell>();
+        public AirNow Air;
         public string StoryTitle, StoryId;
-        public BitmapSource Radar;      // the radar around the place, centred on it (frozen)
-        public DateTime RadarTime;
         public DateTime Fetched;
-        /// <summary>Parts that couldn't be read this time ("warnings", "radar"...); the rest still show.</summary>
+        /// <summary>Parts that couldn't be read this time ("warnings", "storm cells"...); the rest still show.</summary>
         public List<string> Missing = new List<string>();
 
         public class Alert { public string Event = "", Severity = ""; public DateTime? Ends; public int Rank; }
 
-        /// <summary>A storm cell on radar heading for the place within the hour (Storm Central's storm tracking).</summary>
         public class Storm
         {
             public DateTime ArrivesUtc;
-            public int Level;               // 0 strong, 1 hail or weak rotation likely, 2 severe hail, 3 rotation, 4 tornado signature
+            public int Level;               // as Cell.Level
             public double? HailIn;
             public bool Tvs;
             public double DistanceKm, HeadingDeg, SpeedKt;
             public int Minutes(DateTime nowUtc) { return Math.Max(0, (int)Math.Round((ArrivesUtc - nowUtc).TotalMinutes)); }
         }
+
+        /// <summary>A storm cell where the radar scope draws it: bearing and distance from the place.</summary>
+        public class Cell
+        {
+            public double BearingDeg, DistanceKm;
+            /// <summary>Storm Central's levels: 0 storm, 1 hail or weak rotation, 2 severe hail likely, 3 mesocyclone, 4 tornado vortex signature.</summary>
+            public int Level;
+            public double? Dbz, HailIn, HeadingDeg, SpeedKt;
+        }
+
+        public class AirNow { public int? Aqi; public double? Pm25, Pm10, Ozone, Uv; }
     }
 
     /// <summary>
-    /// Storm Central's data for the widget. Everything is free and needs no account: warnings from the National
-    /// Weather Service, the risk from the Storm Prediction Center, storms heading your way from Storm Central's
-    /// storm tracking, radar from the Iowa Environmental Mesonet, and stories from Storm Central. All that's sent
-    /// is the place, rounded to about a kilometre. Each part is kept for its own time, so a refresh only asks for
-    /// what's old, and a part that fails leaves the others showing.
+    /// Storm Central's data for the widget. All free and keyless: warnings from the National Weather Service, the
+    /// risk from the Storm Prediction Center, storm cells and storm tracking from Storm Central, air quality from
+    /// Open-Meteo, stories from Storm Central. All that's sent is the place, rounded to about a kilometre (the storm
+    /// cells are one nationwide list, so not even that). Each part is kept for its own time, so a refresh only asks
+    /// for what's old, and a part that fails leaves the others showing.
     /// </summary>
     internal static class StormCentralService
     {
@@ -63,6 +74,8 @@ namespace MacLook
         public const string StoryPage = "https://www.stormcentralwx.com/article?id=";
         private const string StoriesUrl = "https://raw.githubusercontent.com/KingCreeper531/StormCentral/stories-data/stories.json";
         private const string OutlookUrl = "https://www.spc.noaa.gov/products/outlook/day1otlk_cat.lyr.geojson";
+        /// <summary>How far out storm cells are kept: 100 miles (the scope reaches 100 mi, or 150 km in metric).</summary>
+        public const double ScopeKm = 160.9344;
         private const int RefreshMinutes = 2, RetryMinutes = 1;
 
         public static int Version;
@@ -74,28 +87,17 @@ namespace MacLook
         public static StormStatus Fake { get { return fake; } set { fake = value; Version++; } }
         private static StormStatus fake;
 
-        /// <summary>Every text request goes through here (url, Accept header or null); the self-test swaps in saved answers.</summary>
+        /// <summary>Every request goes through here (url, Accept header or null); the self-test swaps in saved answers.</summary>
         internal static Func<string, string, string> Download = (url, accept) => WeatherService.Download(url, accept);
 
-        /// <summary>Pictures (the radar).</summary>
-        internal static Func<string, byte[]> DownloadBytes = url =>
-        {
-            ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072;   // TLS 1.2
-            using (var wc = new WebClient())
-            {
-                wc.Headers[HttpRequestHeader.UserAgent] = "MacLook-StormCentral-Widget";
-                return wc.DownloadData(url);
-            }
-        };
-
-        /// <summary>The newest status for a place (radar sized for `size`), refreshing in the background when it's old.</summary>
-        public static StormStatus For(StormCentral.Place p, string size)
+        /// <summary>The newest status for a place, refreshing in the background when it's old.</summary>
+        public static StormStatus For(StormCentral.Place p)
         {
             if (p == null) return null;
             if (Fake != null) return Fake;
             if (Program.Headless) return null;
             var ci = CultureInfo.InvariantCulture;
-            string key = p.Lat.ToString("0.00", ci) + "," + p.Lon.ToString("0.00", ci) + "|" + size;
+            string key = p.Lat.ToString("0.00", ci) + "," + p.Lon.ToString("0.00", ci);
             StormStatus s;
             latest.TryGetValue(key, out s);
             DateTime last;
@@ -110,7 +112,7 @@ namespace MacLook
                 ThreadPool.QueueUserWorkItem(x =>
                 {
                     StormStatus got = null;
-                    try { got = Fetch(place, size); } catch (Exception ex) { Program.Log("storm central: " + ex.Message); }
+                    try { got = Fetch(place); } catch (Exception ex) { Program.Log("storm central: " + ex.Message); }
                     ui.BeginInvoke(new Action(() =>
                     {
                         busy.Remove(key);
@@ -126,10 +128,9 @@ namespace MacLook
         private class Held { public object Value; public DateTime At; }
         private static readonly Dictionary<string, Held> held = new Dictionary<string, Held>();
 
-        /// <summary>A part's last good answer while it's fresh; otherwise ask again (and keep the old one if that fails).</summary>
-        private static T Part<T>(string key, double minutes, Func<T> load, out bool failed) where T : class
+        /// <summary>A part's last good answer while it's fresh; otherwise ask again (an answer up to an hour old beats none).</summary>
+        private static T Part<T>(string key, double minutes, Func<T> load) where T : class
         {
-            failed = false;
             Held h;
             lock (held) held.TryGetValue(key, out h);
             if (h != null && (DateTime.Now - h.At).TotalMinutes < minutes) return (T)h.Value;
@@ -142,91 +143,41 @@ namespace MacLook
             catch (Exception ex)
             {
                 Program.Log("storm central " + key.Split('|')[0] + ": " + ex.Message);
-                failed = true;
-                // An answer up to an hour old beats none (an hour-old radar would mislead, so not for that).
-                return h != null && !key.StartsWith("radar") && (DateTime.Now - h.At).TotalMinutes < 60 ? (T)h.Value : null;
+                // Old storm positions would mislead: those are never reused.
+                return h != null && key != "cells" && (DateTime.Now - h.At).TotalMinutes < 60 ? (T)h.Value : null;
             }
         }
 
-        internal static StormStatus Fetch(StormCentral.Place p, string size)
+        internal static StormStatus Fetch(StormCentral.Place p)
         {
             var ci = CultureInfo.InvariantCulture;
             string lat = p.Lat.ToString("0.00", ci), lon = p.Lon.ToString("0.00", ci), at = lat + "," + lon;
             var s = new StormStatus { Place = p.Name ?? "", Gps = p.Gps, Lat = p.Lat, Lon = p.Lon, Us = InUs(p.Lat, p.Lon), Fetched = DateTime.Now };
-            bool failed;
 
-            var story = Part("story", 60, () => ParseStory(Download(StoriesUrl, "application/json"), DateTime.UtcNow), out failed);
+            var story = Part("story", 60, () => ParseStory(Download(StoriesUrl, "application/json"), DateTime.UtcNow));
             if (story != null) { s.StoryTitle = story[0]; s.StoryId = story[1]; }
-            if (!s.Us) return s;   // the warnings, risk, storm tracking and radar cover the US
 
-            var alerts = Part("alerts|" + at, 2, () => ParseAlerts(Download("https://api.weather.gov/alerts/active?point=" + at, "application/geo+json")), out failed);
+            s.Air = Part("air|" + at, 20, () => ParseAir(Download("https://air-quality-api.open-meteo.com/v1/air-quality?latitude=" + lat + "&longitude=" + lon +
+                                                                      "&current=us_aqi,pm2_5,pm10,ozone,uv_index&timezone=auto", null)));
+            if (s.Air == null) s.Missing.Add("air quality");
+            if (!s.Us) return s;   // warnings, the risk and storm tracking cover the US
+
+            var alerts = Part("alerts|" + at, 2, () => ParseAlerts(Download("https://api.weather.gov/alerts/active?point=" + at, "application/geo+json")));
             if (alerts != null) s.Alerts = alerts; else s.Missing.Add("warnings");
 
-            var outlook = Part("outlook", 15, () => ParseOutlook(Download(OutlookUrl, "application/geo+json")), out failed);
+            var outlook = Part("outlook", 15, () => ParseOutlook(Download(OutlookUrl, "application/geo+json")));
             if (outlook != null) s.Risk = RiskAt(outlook, p.Lat, p.Lon); else s.Missing.Add("risk");
 
-            var storms = Part("storms|" + at, 2, () => ParseStorms(Download(Web + "api/storm-eta?lat=" + lat + "&lon=" + lon, "application/json")), out failed);
-            if (storms != null) s.Storms = storms; else s.Missing.Add("storm tracking");
+            // One nationwide list, shared by every place (Storm Central's CDN keeps it for two minutes).
+            var cells = Part("cells", 2, () => ParseCells(Download(Web + "api/storm-cells", "application/json")));
+            if (cells != null) s.Cells = Near(cells, p.Lat, p.Lon, ScopeKm); else s.Missing.Add("storm cells");
 
-            var px = RadarPixels(size);
-            var radar = Part("radar|" + at + "|" + size, 4.5, () => DecodeRadar(DownloadBytes(RadarUrl(p.Lat, p.Lon, px.Width, px.Height))), out failed);
-            if (radar != null) { s.Radar = radar; s.RadarTime = DateTime.Now; } else s.Missing.Add("radar");
+            var storms = Part("storms|" + at, 2, () => ParseStorms(Download(Web + "api/storm-eta?lat=" + lat + "&lon=" + lon, "application/json")));
+            if (storms != null) s.Storms = storms; else s.Missing.Add("storm tracking");
             return s;
         }
 
         internal static bool InUs(double lat, double lon) { return lat >= 17 && lat <= 72 && lon >= -180 && lon <= -60; }
-
-        // ---- radar: IEM's RadMap, the national mosaic with county lines and the warnings in effect ----
-
-        /// <summary>
-        /// RadMap draws its map over the whole picture, then its title bar (36 px) and logo (to about 60 px) on top.
-        /// It's asked for this much taller at both ends and cut back, so the title is gone and the place stays in the
-        /// very middle, where the widget puts its pin.
-        /// </summary>
-        internal const int Cut = 64;
-
-        /// <summary>Pixels to ask for, about 1.5× the widget's own size so it stays sharp on scaled screens.</summary>
-        internal static Int32Rect RadarPixels(string size)
-        {
-            var dips = RadarSize(size);
-            return new Int32Rect(0, 0, (int)Math.Round(dips.Width * 1.5), (int)Math.Round(dips.Height * 1.5));
-        }
-
-        /// <summary>The radar's place in each size of widget, in DIPs.</summary>
-        internal static Size RadarSize(string size)
-        {
-            if (size == "l") return new Size(2 * WidgetSizes.Unit + WidgetSizes.Gap, 168);
-            return new Size(WidgetSizes.Unit, WidgetSizes.Unit);
-        }
-
-        /// <summary>
-        /// The current radar centred on the place, about 130 km from top to bottom of what's shown. RadMap draws in
-        /// plain degrees (a pixel is as many degrees across as down), so the box has the picture's exact shape and
-        /// isn't widened around a different centre.
-        /// </summary>
-        internal static string RadarUrl(double lat, double lon, int width, int height)
-        {
-            var ci = CultureInfo.InvariantCulture;
-            int full = height + 2 * Cut;
-            double degPerPx = 1.2 / height, halfLat = degPerPx * full / 2, halfLon = degPerPx * width / 2;
-            string bbox = string.Join(",", new[] { lon - halfLon, lat - halfLat, lon + halfLon, lat + halfLat }.Select(v => v.ToString("0.0000", ci)).ToArray());
-            return "https://mesonet.agron.iastate.edu/GIS/radmap.php?width=" + width + "&height=" + full + "&bbox=" + bbox +
-                   "&layers[]=nexrad&layers[]=uscounties&layers[]=sbw";
-        }
-
-        internal static BitmapSource DecodeRadar(byte[] png)
-        {
-            var bi = new BitmapImage();
-            bi.BeginInit();
-            bi.CacheOption = BitmapCacheOption.OnLoad;
-            bi.StreamSource = new MemoryStream(png);
-            bi.EndInit();
-            bi.Freeze();
-            if (bi.PixelHeight <= 2 * Cut + 20) throw new InvalidDataException("radar picture too small");
-            var c = new CroppedBitmap(bi, new Int32Rect(0, Cut, bi.PixelWidth, bi.PixelHeight - 2 * Cut));
-            c.Freeze();
-            return c;
-        }
 
         // ---- warnings (api.weather.gov) ----
 
@@ -252,17 +203,9 @@ namespace MacLook
         /// <summary>The warnings, watches and advisories out for the place, most important first, one per kind.</summary>
         internal static List<StormStatus.Alert> ParseAlerts(string json)
         {
-            var d = new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.Deserialize<Dictionary<string, object>>(json);
             var list = new List<StormStatus.Alert>();
-            object feats;
-            if (!d.TryGetValue("features", out feats) || !(feats is ArrayList)) return list;
-            foreach (var f in (ArrayList)feats)
+            foreach (var props in Features(json).Select(f => Dict(f, "properties")).Where(x => x != null))
             {
-                var fd = f as Dictionary<string, object>;
-                object po;
-                if (fd == null || !fd.TryGetValue("properties", out po)) continue;
-                var props = po as Dictionary<string, object>;
-                if (props == null) continue;
                 string ev = Str(props, "event"), sev = Str(props, "severity") ?? "";
                 if (string.IsNullOrEmpty(ev) || Str(props, "status") == "Test") continue;
                 DateTime? ends = Time(Str(props, "ends")) ?? Time(Str(props, "expires"));
@@ -279,29 +222,23 @@ namespace MacLook
 
         internal static readonly string[] RiskOrder = { "TSTM", "MRGL", "SLGT", "ENH", "MDT", "HIGH" };
 
-        /// <summary>The outlook's areas: category and polygons (rings of lon/lat).</summary>
+        /// <summary>The outlook's areas: category and rings of lon/lat.</summary>
         internal class Area { public string Label; public List<List<double[]>> Rings = new List<List<double[]>>(); }
 
         internal static List<Area> ParseOutlook(string json)
         {
-            var d = new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.Deserialize<Dictionary<string, object>>(json);
             var areas = new List<Area>();
-            object feats;
-            if (!d.TryGetValue("features", out feats) || !(feats is ArrayList)) return areas;
-            foreach (var f in (ArrayList)feats)
+            foreach (var f in Features(json))
             {
-                var fd = f as Dictionary<string, object>;
-                if (fd == null) continue;
-                object po, go;
-                var props = fd.TryGetValue("properties", out po) ? po as Dictionary<string, object> : null;
-                var geom = fd.TryGetValue("geometry", out go) ? go as Dictionary<string, object> : null;
+                var props = Dict(f, "properties");
+                var geom = Dict(f, "geometry");
                 string label = props == null ? null : Str(props, "LABEL");
                 if (label == null || geom == null || Array.IndexOf(RiskOrder, label) < 0) continue;
-                var area = new Area { Label = label };
                 object coords;
                 if (!geom.TryGetValue("coordinates", out coords) || !(coords is ArrayList)) continue;
                 string type = Str(geom, "type");
                 var polygons = type == "MultiPolygon" ? ((ArrayList)coords).Cast<object>() : type == "Polygon" ? new object[] { coords } : new object[0];
+                var area = new Area { Label = label };
                 foreach (var poly in polygons.OfType<ArrayList>())
                     foreach (var ring in poly.OfType<ArrayList>())
                         area.Rings.Add(ring.OfType<ArrayList>().Where(pt => pt.Count >= 2).Select(pt => new[] { Num(pt[0]), Num(pt[1]) }).ToList());
@@ -310,7 +247,7 @@ namespace MacLook
             return areas;
         }
 
-        /// <summary>The highest category whose area holds the point (holes count: a ring inside another takes it out again).</summary>
+        /// <summary>The highest category whose area holds the point (a ring inside another takes it out again).</summary>
         internal static string RiskAt(List<Area> areas, double lat, double lon)
         {
             string best = null;
@@ -333,32 +270,110 @@ namespace MacLook
             return c;
         }
 
+        // ---- storm cells (Storm Central's /api/storm-cells: every NEXRAD's latest scan) ----
+
+        /// <summary>A cell as the nationwide list has it.</summary>
+        internal class RawCell { public double Lat, Lon; public int Level; public double? Dbz, HailIn, HeadingDeg, SpeedKt; }
+
+        internal static List<RawCell> ParseCells(string json)
+        {
+            var d = Parse(json);
+            var list = new List<RawCell>();
+            object arr;
+            if (!d.TryGetValue("cells", out arr) || !(arr is ArrayList)) return list;
+            foreach (var c in ((ArrayList)arr).OfType<Dictionary<string, object>>())
+            {
+                object la, lo;
+                if (!c.TryGetValue("lat", out la) || !c.TryGetValue("lon", out lo) || la == null || lo == null) continue;
+                var motion = Dict(c, "motion");
+                double? from = motion != null && motion.ContainsKey("fromDeg") ? Num(motion["fromDeg"]) : (double?)null;
+                list.Add(new RawCell
+                {
+                    Lat = Num(la), Lon = Num(lo),
+                    Level = LevelOf(Str(c, "tvs"), Opt(c, "meso"), Opt(c, "maxHailIn"), Opt(c, "severeHailProb")),
+                    Dbz = Opt(c, "maxDbz"), HailIn = Opt(c, "maxHailIn"),
+                    HeadingDeg = from.HasValue ? (from.Value + 180) % 360 : (double?)null,
+                    SpeedKt = motion != null && motion.ContainsKey("speedKt") ? Num(motion["speedKt"]) : (double?)null
+                });
+            }
+            return list;
+        }
+
+        /// <summary>Storm Central's cell levels (cellSeverity there): a vortex signature, a strong mesocyclone, severe hail, a hint of either.</summary>
+        internal static int LevelOf(string tvs, double? meso, double? hailIn, double? severeHailProb)
+        {
+            if (!string.IsNullOrEmpty(tvs)) return 4;
+            if (meso.HasValue && meso.Value >= 5) return 3;
+            if ((hailIn ?? 0) >= 1 || (severeHailProb ?? 0) >= 50) return 2;
+            if ((severeHailProb ?? 0) >= 30 || (meso ?? 0) > 0) return 1;
+            return 0;
+        }
+
+        /// <summary>The cells within `km` of the place, as bearing and distance from it, strongest first (at most 40).</summary>
+        internal static List<StormStatus.Cell> Near(List<RawCell> cells, double lat, double lon, double km)
+        {
+            var near = new List<StormStatus.Cell>();
+            foreach (var c in cells)
+            {
+                double dist = Km(lat, lon, c.Lat, c.Lon);
+                if (dist > km) continue;
+                near.Add(new StormStatus.Cell { BearingDeg = Bearing(lat, lon, c.Lat, c.Lon), DistanceKm = dist, Level = c.Level, Dbz = c.Dbz, HailIn = c.HailIn, HeadingDeg = c.HeadingDeg, SpeedKt = c.SpeedKt });
+            }
+            return near.OrderByDescending(c => c.Level).ThenBy(c => c.DistanceKm).Take(40).ToList();
+        }
+
+        internal static double Km(double lat1, double lon1, double lat2, double lon2)
+        {
+            double r = Math.PI / 180, dLat = (lat2 - lat1) * r, dLon = (lon2 - lon1) * r;
+            double a = Math.Sin(dLat / 2) * Math.Sin(dLat / 2) + Math.Cos(lat1 * r) * Math.Cos(lat2 * r) * Math.Sin(dLon / 2) * Math.Sin(dLon / 2);
+            return 6371 * 2 * Math.Atan2(Math.Sqrt(a), Math.Sqrt(1 - a));
+        }
+
+        /// <summary>Compass bearing from the first point to the second, degrees clockwise from north.</summary>
+        internal static double Bearing(double lat1, double lon1, double lat2, double lon2)
+        {
+            double r = Math.PI / 180, dLon = (lon2 - lon1) * r;
+            double y = Math.Sin(dLon) * Math.Cos(lat2 * r);
+            double x = Math.Cos(lat1 * r) * Math.Sin(lat2 * r) - Math.Sin(lat1 * r) * Math.Cos(lat2 * r) * Math.Cos(dLon);
+            return (Math.Atan2(y, x) / r + 360) % 360;
+        }
+
         // ---- storms heading for the place (Storm Central's /api/storm-eta) ----
 
         internal static List<StormStatus.Storm> ParseStorms(string json)
         {
-            var d = new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.Deserialize<Dictionary<string, object>>(json);
+            var d = Parse(json);
             var list = new List<StormStatus.Storm>();
             object arr;
             if (!d.TryGetValue("storms", out arr) || !(arr is ArrayList)) return list;
-            foreach (var o in (ArrayList)arr)
+            foreach (var s in ((ArrayList)arr).OfType<Dictionary<string, object>>())
             {
-                var s = o as Dictionary<string, object>;
-                if (s == null) continue;
-                object arrives, hail, tvs;
-                if (!s.TryGetValue("arrivesAt", out arrives)) continue;
+                object arrives;
+                if (!s.TryGetValue("arrivesAt", out arrives) || arrives == null) continue;
                 list.Add(new StormStatus.Storm
                 {
                     ArrivesUtc = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddMilliseconds(Num(arrives)),
-                    Level = (int)Num(s.ContainsKey("level") ? s["level"] : 0),
-                    HailIn = s.TryGetValue("maxHailIn", out hail) && hail != null ? Num(hail) : (double?)null,
-                    Tvs = s.TryGetValue("tvs", out tvs) && tvs is string && ((string)tvs).Length > 0,
-                    DistanceKm = Num(s.ContainsKey("distanceKm") ? s["distanceKm"] : 0),
-                    HeadingDeg = Num(s.ContainsKey("headingDeg") ? s["headingDeg"] : 0),
-                    SpeedKt = Num(s.ContainsKey("speedKt") ? s["speedKt"] : 0)
+                    Level = (int)(Opt(s, "level") ?? 0),
+                    HailIn = Opt(s, "maxHailIn"),
+                    Tvs = !string.IsNullOrEmpty(Str(s, "tvs")),
+                    DistanceKm = Opt(s, "distanceKm") ?? 0,
+                    HeadingDeg = Opt(s, "headingDeg") ?? 0,
+                    SpeedKt = Opt(s, "speedKt") ?? 0
                 });
             }
             return list.OrderBy(x => x.ArrivesUtc).ToList();
+        }
+
+        // ---- air quality (Open-Meteo, as Storm Central's Air quality mode) ----
+
+        internal static StormStatus.AirNow ParseAir(string json)
+        {
+            var cur = Dict(Parse(json), "current");
+            if (cur == null) throw new FormatException("no current air quality");
+            var a = new StormStatus.AirNow { Pm25 = Opt(cur, "pm2_5"), Pm10 = Opt(cur, "pm10"), Ozone = Opt(cur, "ozone"), Uv = Opt(cur, "uv_index") };
+            var aqi = Opt(cur, "us_aqi");
+            if (aqi.HasValue) a.Aqi = (int)Math.Round(aqi.Value);
+            return a;
         }
 
         // ---- Storm Central's newest story ----
@@ -366,15 +381,12 @@ namespace MacLook
         /// <summary>The newest story from the last three days: { headline, id }, or null.</summary>
         internal static string[] ParseStory(string json, DateTime nowUtc)
         {
-            var d = new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.Deserialize<Dictionary<string, object>>(json);
             object arr;
-            if (!d.TryGetValue("stories", out arr) || !(arr is ArrayList)) return null;
+            if (!Parse(json).TryGetValue("stories", out arr) || !(arr is ArrayList)) return null;
             string[] best = null;
             DateTime bestAt = DateTime.MinValue;
-            foreach (var o in (ArrayList)arr)
+            foreach (var s in ((ArrayList)arr).OfType<Dictionary<string, object>>())
             {
-                var s = o as Dictionary<string, object>;
-                if (s == null) continue;
                 string title = Str(s, "headline"), id = Str(s, "id");
                 var at = Time(Str(s, "published"));
                 if (string.IsNullOrEmpty(title) || id == null || !System.Text.RegularExpressions.Regex.IsMatch(id, "^[A-Za-z0-9_-]{1,120}$") || !at.HasValue) continue;
@@ -387,7 +399,18 @@ namespace MacLook
 
         // ---- small readers ----
 
+        private static Dictionary<string, object> Parse(string json) { return new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.Deserialize<Dictionary<string, object>>(json); }
+
+        private static IEnumerable<Dictionary<string, object>> Features(string json)
+        {
+            object feats;
+            var d = Parse(json);
+            return d.TryGetValue("features", out feats) && feats is ArrayList ? ((ArrayList)feats).OfType<Dictionary<string, object>>() : Enumerable.Empty<Dictionary<string, object>>();
+        }
+
+        private static Dictionary<string, object> Dict(Dictionary<string, object> d, string k) { object o; return d != null && d.TryGetValue(k, out o) ? o as Dictionary<string, object> : null; }
         private static string Str(Dictionary<string, object> d, string k) { object o; return d.TryGetValue(k, out o) ? o as string : null; }
+        private static double? Opt(Dictionary<string, object> d, string k) { object o; return d.TryGetValue(k, out o) && o != null && !(o is string) ? Num(o) : (double?)null; }
 
         private static DateTime? Time(string s)
         {
@@ -410,47 +433,95 @@ namespace MacLook
     }
 
     /// <summary>
-    /// Storm Central on the desktop: live radar around your place, the warnings out for it, today's severe-storm
-    /// risk, and storms on radar heading your way with when they'll arrive. Uses the place picked in Storm Central
-    /// (or a city you type in); click it to open Storm Central.
+    /// Storm Central on the desktop, with tabs like its main page: Daily (the forecast), Radar (a live radar scope:
+    /// the storm cells around you, lit up as the beam sweeps past, with where they're heading), Alerts (warnings,
+    /// storms on their way, today's risk) and Air. On its own it shows Alerts while a warning is out or a storm is
+    /// coming, else Daily; pick a tab to keep it there. Click the card to open Storm Central.
     /// </summary>
     internal class StormCentralWidget : WidgetKind
     {
         public override string Id { get { return "stormcentral"; } }
         public override string Name { get { return "Storm Central"; } }
-        public override string Description { get { return "Live radar, warnings, today's severe-storm risk and storms heading your way."; } }
+        public override string Description { get { return "The forecast, a live radar scope of storms around you, warnings and air quality, in tabs."; } }
         public override string Glyph { get { return ""; } }
         public override string[] Sizes { get { return new[] { "s", "m", "l" }; } }
 
+        internal static readonly string[] Tabs = { "daily", "radar", "alerts", "air" };
+        private static readonly string[] TabNames = { "Daily", "Radar", "Alerts", "Air" };
         private static readonly Brush Card = W.Gradient("#0B1220", "#05070C", 90);
         private static readonly Color Accent = Color.FromRgb(0x38, 0xBD, 0xF8);
+
+        // The widget's data: the tab it keeps ("radar@"), then the place as the Weather widget stores it
+        // ("lat,lon,C|F,name", "-" while choosing, or empty for Storm Central's). No tab = automatic.
+        internal static string TabOf(WidgetSpec spec)
+        {
+            string d = spec.Data ?? "";
+            int at = d.IndexOf('@');
+            return at > 0 && Array.IndexOf(Tabs, d.Substring(0, at)) >= 0 ? d.Substring(0, at) : "";
+        }
+
+        private static string PlaceData(WidgetSpec spec)
+        {
+            string d = spec.Data ?? "";
+            return TabOf(spec).Length > 0 ? d.Substring(d.IndexOf('@') + 1) : d;
+        }
+
+        private static StormCentral.Place PlaceOf(WidgetSpec spec) { return WeatherWidget.PlaceFor(new WidgetSpec { Kind = spec.Kind, Size = spec.Size, Data = PlaceData(spec) }); }
+
+        private static void Keep(WidgetSpec spec, string tab, string place)
+        {
+            spec.Data = (tab.Length > 0 ? tab + "@" : "") + place;
+        }
+
+        /// <summary>Automatic: Alerts while a warning is out or a storm is under half an hour away, else Daily.</summary>
+        internal static string AutoTab(StormStatus s)
+        {
+            if (s == null) return "daily";
+            var now = DateTime.UtcNow;
+            bool warned = s.Alerts.Any(a => a.Event.EndsWith("Warning"));
+            bool coming = s.Storms.Any(x => x.ArrivesUtc > now.AddMinutes(-2) && x.ArrivesUtc < now.AddMinutes(30));
+            return warned || coming ? "alerts" : "daily";
+        }
 
         public override WidgetBody Build(WidgetSpec spec, bool preview)
         {
             var host = new Border();
             var body = new WidgetBody { Root = host, LightText = true, Background = Card };
-            var place = WeatherWidget.PlaceFor(spec);
+            var place = PlaceOf(spec);
             DateTime placeRead = DateTime.Now;
             string shown = null;
-            Action draw = () =>
+            Action<bool> draw = null;
+            Action<string> choose = tab =>
             {
-                if ((DateTime.Now - placeRead).TotalMinutes > 5) { place = WeatherWidget.PlaceFor(spec); placeRead = DateTime.Now; }
-                var s = StormCentralService.For(place, spec.Size);
-                // Draw again when the data changes, and each minute (the arrival times count down).
-                string state = (s == null ? (place == null ? "none" : "wait") : StormCentralService.Version.ToString(CultureInfo.InvariantCulture)) + "|" + DateTime.Now.ToString("HHmm", CultureInfo.InvariantCulture);
-                if (state == shown) return;
-                shown = state;
-                if (s == null) { host.Child = place == null ? WeatherWidget.NoPlace(spec, preview, "Storm Central") : Waiting(place); return; }
-                host.Child = spec.Size == "l" ? Large(s, preview) : spec.Size == "m" ? Medium(s) : Small(s);
+                Keep(spec, tab, PlaceData(spec));
+                if (!preview) Widgets.DataChanged(spec, false);
+                draw(true);
             };
-            draw();
+            draw = force =>
+            {
+                if ((DateTime.Now - placeRead).TotalMinutes > 5) { place = PlaceOf(spec); placeRead = DateTime.Now; }
+                var s = StormCentralService.For(place);
+                var f = WeatherService.For(place);
+                string tab = TabOf(spec);
+                if (tab.Length == 0) tab = AutoTab(s);
+                // Draw again when the data or the tab changes, and each minute for the countdowns (but the radar
+                // scope only when its data changes, so its sweep never jumps).
+                string state = (place == null ? "none" : "p") + "|" + tab + "|" + (s == null ? "-" : StormCentralService.Version.ToString(CultureInfo.InvariantCulture)) + "|" +
+                               (f == null ? "-" : WeatherService.Version.ToString(CultureInfo.InvariantCulture)) + "|" + (tab == "radar" ? "" : DateTime.Now.ToString("HHmm", CultureInfo.InvariantCulture));
+                if (state == shown && !force) return;
+                shown = state;
+                if (place == null) { host.Background = null; host.Child = WeatherWidget.NoPlace(spec, preview, "Storm Central"); return; }
+                host.Background = Backdrop(tab, s, f);
+                host.Child = Compose(spec.Size, tab, TabOf(spec).Length == 0, s, f, place, preview, choose);
+            };
+            draw(false);
             if (!preview) W.Press(host, () => Open(place));
             host.Tag = "widget-card";   // the whole card can still be dragged
-            body.Tick = draw;
+            body.Tick = () => draw(false);
             return body;
         }
 
-        /// <summary>The Storm Central app if it's installed, else its radar on the web at the place.</summary>
+        /// <summary>The Storm Central app if it's installed, else its web app at the place, in the mode that matches.</summary>
         private static void Open(StormCentral.Place p)
         {
             if (StormCentral.Installed) { StormCentral.Open(); return; }
@@ -465,133 +536,539 @@ namespace MacLook
 
         public override void AddMenuItems(ContextMenu menu, WidgetSpec spec)
         {
-            menu.Items.Add(WidgetWindow.Item("Open Storm Central", () => Open(WeatherWidget.PlaceFor(spec))));
-            if (!string.IsNullOrEmpty(spec.Data))
-                menu.Items.Add(WidgetWindow.Item(StormCentral.Installed ? "Use Storm Central's Location" : "Choose Another City", () => { spec.Data = ""; Widgets.DataChanged(spec, true); }));
-            else menu.Items.Add(WidgetWindow.Item("Choose a City…", () => { spec.Data = "-"; Widgets.DataChanged(spec, true); }));
-        }
-
-        // ---- layouts ----
-
-        private static UIElement Small(StormStatus s)
-        {
-            var g = new Grid();
-            g.Children.Add(RadarView(s, true));
-            g.Children.Add(Shade(true, true));
-            var top = Header(s, false);
-            top.Margin = new Thickness(12, 10, 12, 0);
-            top.VerticalAlignment = VerticalAlignment.Top;
-            g.Children.Add(top);
-            var foot = new StackPanel { VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(12, 0, 12, 11) };
-            var rows = Rows(s, 2, true);
-            foreach (var r in rows) foot.Children.Add(r);
-            g.Children.Add(foot);
-            return g;
-        }
-
-        private static UIElement Medium(StormStatus s)
-        {
-            var g = new Grid();
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(WidgetSizes.Unit) });
-            g.ColumnDefinitions.Add(new ColumnDefinition());
-            var radar = new Grid();
-            radar.Children.Add(RadarView(s, true));
-            radar.Children.Add(TimeTag(s));
-            g.Children.Add(radar);
-            var right = new DockPanel { Margin = new Thickness(14, 12, 14, 12), LastChildFill = false };
-            Grid.SetColumn(right, 1);
-            var head = Header(s, true);
-            DockPanel.SetDock(head, Dock.Top);
-            right.Children.Add(head);
-            var list = new StackPanel { Margin = new Thickness(0, 8, 0, 0) };
-            DockPanel.SetDock(list, Dock.Top);
-            foreach (var r in Rows(s, 3, false)) list.Children.Add(r);
-            right.Children.Add(list);
-            g.Children.Add(right);
-            return g;
-        }
-
-        private static UIElement Large(StormStatus s, bool preview)
-        {
-            var st = new DockPanel { LastChildFill = true };
-            var radarSize = StormCentralService.RadarSize("l");
-            var radar = new Grid { Height = radarSize.Height };
-            radar.Children.Add(RadarView(s, false));
-            radar.Children.Add(Shade(true, false));
-            var head = Header(s, false);
-            head.Margin = new Thickness(14, 12, 14, 0);
-            head.VerticalAlignment = VerticalAlignment.Top;
-            radar.Children.Add(head);
-            radar.Children.Add(TimeTag(s));
-            DockPanel.SetDock(radar, Dock.Top);
-            st.Children.Add(radar);
-
-            if (!string.IsNullOrEmpty(s.StoryTitle))
+            menu.Items.Add(WidgetWindow.Item("Open Storm Central", () => Open(PlaceOf(spec))));
+            var show = new MenuItem { Header = "Show" };
+            string current = TabOf(spec);
+            var auto = WidgetWindow.Item("Automatic", () => { Keep(spec, "", PlaceData(spec)); Widgets.DataChanged(spec, true); });
+            auto.IsChecked = current.Length == 0;
+            show.Items.Add(auto);
+            for (int i = 0; i < Tabs.Length; i++)
             {
-                var story = new StackPanel { Margin = new Thickness(16, 0, 16, 12) };
-                var label = W.Text("STORM CENTRAL STORY", 10, FontWeights.SemiBold, 0.6);
-                story.Children.Add(label);
+                string t = Tabs[i];
+                var mi = WidgetWindow.Item(TabNames[i], () => { Keep(spec, t, PlaceData(spec)); Widgets.DataChanged(spec, true); });
+                mi.IsChecked = current == t;
+                show.Items.Add(mi);
+            }
+            menu.Items.Add(show);
+            string tab = TabOf(spec);
+            if (!string.IsNullOrEmpty(PlaceData(spec)))
+                menu.Items.Add(WidgetWindow.Item(StormCentral.Installed ? "Use Storm Central's Location" : "Choose Another City", () => { Keep(spec, tab, ""); Widgets.DataChanged(spec, true); }));
+            else menu.Items.Add(WidgetWindow.Item("Choose a City…", () => { Keep(spec, tab, "-"); Widgets.DataChanged(spec, true); }));
+        }
+
+        // ---- the card: a header with the tabs, the tab's page, and page dots on the small one ----
+
+        private static Brush Backdrop(string tab, StormStatus s, Forecast f)
+        {
+            if (tab == "daily" && f != null) return WeatherWidget.Sky(f.Code, f.Day);
+            if (tab == "alerts" && s != null && s.Alerts.Any(a => a.Event.EndsWith("Warning"))) return W.Gradient("#3A1114", "#0B0D14", 90);
+            if (tab == "air" && s != null && s.Air != null && s.Air.Aqi.HasValue)
+            {
+                var c = AqiColor(s.Air.Aqi.Value);
+                return new LinearGradientBrush(Color.FromArgb(255, (byte)(0x0B + c.R / 6), (byte)(0x12 + c.G / 6), (byte)(0x20 + c.B / 6)), Color.FromRgb(0x05, 0x07, 0x0C), 90);
+            }
+            return Card;
+        }
+
+        private static UIElement Compose(string size, string tab, bool auto, StormStatus s, Forecast f, StormCentral.Place place, bool preview, Action<string> choose)
+        {
+            var g = new Grid();
+            g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            g.RowDefinitions.Add(new RowDefinition());
+            if (size == "s") g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            bool small = size == "s";
+
+            var head = new DockPanel { Margin = small ? new Thickness(12, 10, 12, 0) : new Thickness(14, 11, 12, 0), LastChildFill = true };
+            if (!small)
+            {
+                var bar = TabBar(tab, s, preview, choose);
+                DockPanel.SetDock(bar, Dock.Right);
+                head.Children.Add(bar);
+            }
+            head.Children.Add(Title(s, place, small ? 120 : 110));
+            g.Children.Add(head);
+
+            UIElement page;
+            switch (tab)
+            {
+                case "radar": page = RadarPage(s, size, preview); break;
+                case "alerts": page = AlertsPage(s, size, preview); break;
+                case "air": page = AirPage(s, size); break;
+                default: page = DailyPage(f, size); break;
+            }
+            var holder = new Border { Child = page, ClipToBounds = true };
+            Grid.SetRow(holder, 1);
+            g.Children.Add(holder);
+
+            if (small)
+            {
+                var dots = Dots(tab, preview, choose);
+                Grid.SetRow(dots, 2);
+                g.Children.Add(dots);
+            }
+            return g;
+        }
+
+        private static FrameworkElement Title(StormStatus s, StormCentral.Place place, double max)
+        {
+            var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            var logo = Logo(16);
+            logo.Margin = new Thickness(0, 0, 6, 0);
+            row.Children.Add(logo);
+            string name = place != null && !string.IsNullOrEmpty(place.Name) ? place.Name : s != null ? s.Place : "";
+            var t = W.Text(string.IsNullOrEmpty(name) ? "Storm Central" : name.Split(',')[0], 13, FontWeights.SemiBold);
+            t.MaxWidth = max;
+            row.Children.Add(t);
+            if (place != null && place.Gps) { var gl = W.Glyph("", 9); gl.Margin = new Thickness(4, 1, 0, 0); row.Children.Add(gl); }
+            return row;
+        }
+
+        /// <summary>Daily · Radar · Alerts · Air, like Storm Central's own modes; a red dot on Alerts while a warning is out.</summary>
+        private static FrameworkElement TabBar(string tab, StormStatus s, bool preview, Action<string> choose)
+        {
+            var bar = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            bool warned = s != null && s.Alerts.Any(a => a.Event.EndsWith("Warning"));
+            for (int i = 0; i < Tabs.Length; i++)
+            {
+                string id = Tabs[i];
+                bool on = id == tab;
+                var label = new StackPanel { Orientation = Orientation.Horizontal };
+                label.Children.Add(W.Text(TabNames[i], 11, FontWeights.SemiBold, on ? 1 : 0.62));
+                if (id == "alerts" && warned)
+                    label.Children.Add(new Ellipse { Width = 5, Height = 5, Fill = new SolidColorBrush(Color.FromRgb(0xFF, 0x3B, 0x30)), Margin = new Thickness(3, 1, 0, 0), VerticalAlignment = VerticalAlignment.Top });
+                var pill = new Border
+                {
+                    Child = label, CornerRadius = new CornerRadius(9), Padding = new Thickness(7, 2, 7, 3), Margin = new Thickness(2, 0, 0, 0),
+                    Background = on ? new SolidColorBrush(Color.FromArgb(0x3A, 255, 255, 255)) : Brushes.Transparent
+                };
+                if (!preview) W.Press(pill, () => choose(id));
+                bar.Children.Add(pill);
+            }
+            return bar;
+        }
+
+        /// <summary>The small widget's page dots: tap one to turn to that page.</summary>
+        private static FrameworkElement Dots(string tab, bool preview, Action<string> choose)
+        {
+            var row = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 0, 0, 6) };
+            foreach (var t in Tabs)
+            {
+                string id = t;
+                var dot = new Ellipse { Width = 6, Height = 6, Fill = Brushes.White, Opacity = id == tab ? 1 : 0.35 };
+                var hit = new Border { Width = 14, Height = 14, Background = Brushes.Transparent, Child = dot };
+                if (!preview) W.Press(hit, () => choose(id));
+                row.Children.Add(hit);
+            }
+            return row;
+        }
+
+        private static UIElement Note(string text, double margin = 14)
+        {
+            var t = W.Text(text, 12, FontWeights.Normal, 0.7);
+            t.TextWrapping = TextWrapping.Wrap;
+            t.Margin = new Thickness(margin, 8, margin, 8);
+            return t;
+        }
+
+        // ---- Daily ----
+
+        private static string Deg(double t) { return Math.Round(t, MidpointRounding.AwayFromZero).ToString(CultureInfo.InvariantCulture) + "°"; }
+
+        private static UIElement DailyPage(Forecast f, string size)
+        {
+            if (f == null) return Note("Getting the forecast…");
+            if (size == "s")
+            {
+                var g = new Grid { Margin = new Thickness(12, 2, 12, 0) };
+                var left = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+                left.Children.Add(W.Text(Deg(f.Temp), 40, FontWeights.Light));
+                left.Children.Add(W.Text(WeatherWidget.Condition(f.Code, f.Day), 12, FontWeights.SemiBold));
+                left.Children.Add(W.Text("H:" + Deg(f.Hi) + "  L:" + Deg(f.Lo), 11.5, FontWeights.Medium, 0.85));
+                g.Children.Add(left);
+                var icon = WeatherWidget.Icon(f.Code, f.Day, 30);
+                icon.HorizontalAlignment = HorizontalAlignment.Right;
+                icon.VerticalAlignment = VerticalAlignment.Top;
+                icon.Margin = new Thickness(0, 8, 0, 0);
+                g.Children.Add(icon);
+                return g;
+            }
+            var st = new StackPanel { Margin = new Thickness(14, 4, 14, 0) };
+            var top = new Grid();
+            top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(112) });
+            top.ColumnDefinitions.Add(new ColumnDefinition());
+            var now = new StackPanel();
+            var tempRow = new StackPanel { Orientation = Orientation.Horizontal };
+            tempRow.Children.Add(W.Text(Deg(f.Temp), 38, FontWeights.Light));
+            var icon2 = WeatherWidget.Icon(f.Code, f.Day, 24);
+            icon2.Margin = new Thickness(6, 4, 0, 0);
+            icon2.VerticalAlignment = VerticalAlignment.Top;
+            tempRow.Children.Add(icon2);
+            now.Children.Add(tempRow);
+            now.Children.Add(W.Text(WeatherWidget.Condition(f.Code, f.Day), 12, FontWeights.SemiBold));
+            now.Children.Add(W.Text("H:" + Deg(f.Hi) + "  L:" + Deg(f.Lo) + (Math.Abs(f.Feels - f.Temp) >= 3 ? "  Feels " + Deg(f.Feels) : ""), 11, FontWeights.Medium, 0.8));
+            top.Children.Add(now);
+            var hours = new System.Windows.Controls.Primitives.UniformGrid { Columns = 5, Margin = new Thickness(6, 4, 0, 0), VerticalAlignment = VerticalAlignment.Top };
+            foreach (var h in f.Hours.Take(5))
+            {
+                var c = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center };
+                var l = W.Text(h.Text, 10.5, FontWeights.SemiBold, 0.75);
+                l.HorizontalAlignment = HorizontalAlignment.Center;
+                c.Children.Add(l);
+                var i = WeatherWidget.Icon(h.Code, h.Day, 20);
+                i.Margin = new Thickness(0, 4, 0, 4);
+                c.Children.Add(i);
+                var t = W.Text(Deg(h.Temp), 12.5, FontWeights.SemiBold);
+                t.HorizontalAlignment = HorizontalAlignment.Center;
+                c.Children.Add(t);
+                hours.Children.Add(c);
+            }
+            Grid.SetColumn(hours, 1);
+            top.Children.Add(hours);
+            st.Children.Add(top);
+            if (size != "l") return st;
+
+            st.Children.Add(new Border { Height = 1, Background = new SolidColorBrush(Color.FromArgb(60, 255, 255, 255)), Margin = new Thickness(0, 12, 0, 6) });
+            var days = f.Days.Take(5).ToList();
+            if (days.Count == 0) return st;
+            double min = days.Min(d => d.Lo), max = days.Max(d => d.Hi), span = Math.Max(1, max - min);
+            foreach (var d in days)
+            {
+                var row = new Grid { Height = 27 };
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(50) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(28) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(38) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(36) });
+                row.ColumnDefinitions.Add(new ColumnDefinition());
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(36) });
+                var name = W.Text(d.Label, 12.5, FontWeights.SemiBold);
+                name.VerticalAlignment = VerticalAlignment.Center;
+                row.Children.Add(name);
+                var ic = WeatherWidget.Icon(d.Code, true, 18);
+                Grid.SetColumn(ic, 1);
+                row.Children.Add(ic);
+                if (d.Rain >= 20)
+                {
+                    var rain = W.Text(d.Rain + "%", 11, FontWeights.SemiBold);
+                    rain.Foreground = new SolidColorBrush(Color.FromRgb(0x8E, 0xD8, 0xFF));
+                    rain.VerticalAlignment = VerticalAlignment.Center;
+                    Grid.SetColumn(rain, 2);
+                    row.Children.Add(rain);
+                }
+                var lo = W.Text(Deg(d.Lo), 12.5, FontWeights.SemiBold, 0.6);
+                lo.VerticalAlignment = VerticalAlignment.Center;
+                lo.HorizontalAlignment = HorizontalAlignment.Right;
+                lo.Margin = new Thickness(0, 0, 8, 0);
+                Grid.SetColumn(lo, 3);
+                row.Children.Add(lo);
+                var track = new Grid { Height = 5, VerticalAlignment = VerticalAlignment.Center };
+                track.Children.Add(new Border { CornerRadius = new CornerRadius(2.5), Background = new SolidColorBrush(Color.FromArgb(50, 0, 0, 0)) });
+                double a = (d.Lo - min) / span, b = (d.Hi - min) / span;
+                var cols = new Grid();
+                cols.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Math.Max(0, a), GridUnitType.Star) });
+                cols.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Math.Max(0.04, b - a), GridUnitType.Star) });
+                cols.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Math.Max(0, 1 - b), GridUnitType.Star) });
+                var fill = new Border { CornerRadius = new CornerRadius(2.5), Background = W.Gradient("#8ED8FF", "#FFD60A", 0) };
+                Grid.SetColumn(fill, 1);
+                cols.Children.Add(fill);
+                track.Children.Add(cols);
+                Grid.SetColumn(track, 4);
+                row.Children.Add(track);
+                var hi = W.Text(Deg(d.Hi), 12.5, FontWeights.SemiBold);
+                hi.VerticalAlignment = VerticalAlignment.Center;
+                hi.HorizontalAlignment = HorizontalAlignment.Right;
+                Grid.SetColumn(hi, 5);
+                row.Children.Add(hi);
+                st.Children.Add(row);
+            }
+            return st;
+        }
+
+        // ---- Radar: a live radar scope ----
+
+        private static bool Metric { get { return Settings.TempUnit == "c" || (Settings.TempUnit != "f" && RegionInfo.CurrentRegion.IsMetric); } }
+        /// <summary>The scope's reach in the units shown: a round 100 mi, or 150 km.</summary>
+        private static double ReachKm { get { return Metric ? 150 : StormCentralService.ScopeKm; } }
+        private static string ReachText(int third) { return Metric ? (50 * third) + " km" : (third == 1 ? "33" : third == 2 ? "67" : "100") + " mi"; }
+        internal static string Distance(double km) { return Metric ? Math.Round(km).ToString(CultureInfo.InvariantCulture) + " km" : Math.Round(km / 1.609344).ToString(CultureInfo.InvariantCulture) + " mi"; }
+        private static string Compass(double deg) { string[] d = { "N", "NE", "E", "SE", "S", "SW", "W", "NW" }; return d[(int)Math.Round(((deg % 360) + 360) % 360 / 45) % 8]; }
+
+        private static UIElement RadarPage(StormStatus s, string size, bool preview)
+        {
+            if (s == null) return Note("Getting the storms around you…");
+            if (!s.Us) return Note("Storm Central's storm tracking covers the United States.");
+            bool animate = !preview && !Program.Headless;
+            if (size == "s")
+            {
+                var scope = Scope(s, 104, false, animate);
+                scope.HorizontalAlignment = HorizontalAlignment.Center;
+                scope.VerticalAlignment = VerticalAlignment.Center;
+                return scope;
+            }
+            var lines = ScopeLines(s);
+            if (size == "m")
+            {
+                var g = new Grid { Margin = new Thickness(12, 4, 14, 10) };
+                g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(124) });
+                g.ColumnDefinitions.Add(new ColumnDefinition());
+                var scope = Scope(s, 116, false, animate);
+                scope.VerticalAlignment = VerticalAlignment.Center;
+                g.Children.Add(scope);
+                var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) };
+                foreach (var l in lines) text.Children.Add(l);
+                Grid.SetColumn(text, 1);
+                g.Children.Add(text);
+                return g;
+            }
+            var st = new StackPanel { Margin = new Thickness(16, 6, 16, 0) };
+            var big = Scope(s, 214, true, animate);
+            big.HorizontalAlignment = HorizontalAlignment.Center;
+            st.Children.Add(big);
+            var under = new StackPanel { Margin = new Thickness(0, 8, 0, 0) };
+            foreach (var l in lines) under.Children.Add(l);
+            st.Children.Add(under);
+            st.Children.Add(Legend());
+            return st;
+        }
+
+        /// <summary>What the scope shows, in words: how many storms, the strongest, and whether one is heading your way.</summary>
+        private static List<UIElement> ScopeLines(StormStatus s)
+        {
+            var lines = new List<UIElement>();
+            string reach = ReachText(3);
+            var shown = s.Cells.Where(c => c.DistanceKm <= ReachKm).ToList();
+            int n = shown.Count;
+            lines.Add(W.Text(n == 0 ? "No storms within " + reach : n + (n == 1 ? " storm" : " storms") + " within " + reach, 12.5, FontWeights.SemiBold));
+            if (n > 0)
+            {
+                var top = shown.OrderByDescending(c => c.Level).ThenBy(c => c.DistanceKm).First();
+                var t = W.Text(CellText(top) + ", " + Distance(top.DistanceKm) + " " + Compass(top.BearingDeg), 11, FontWeights.Normal, 0.75);
+                t.Foreground = new SolidColorBrush(LevelColor(top.Level));
+                lines.Add(t);
+            }
+            var now = DateTime.UtcNow;
+            var coming = s.Storms.FirstOrDefault(x => x.ArrivesUtc > now.AddMinutes(-2));
+            lines.Add(W.Text(coming == null ? "None heading your way" : "One reaches you in " + Minutes(coming.Minutes(now)), 11, FontWeights.Normal, 0.75));
+            if (s.Missing.Contains("storm cells")) lines.Add(W.Text("Couldn't load the storm cells", 11, FontWeights.Normal, 0.6));
+            return lines;
+        }
+
+        internal static string CellText(StormStatus.Cell c)
+        {
+            switch (c.Level)
+            {
+                case 4: return "Tornado signature";
+                case 3: return "Rotating storm";
+                case 2: return c.HailIn.HasValue && c.HailIn.Value >= 1 ? "Hail to " + c.HailIn.Value.ToString("0.##", CultureInfo.InvariantCulture) + "″" : "Severe hail likely";
+                case 1: return "Hail or weak rotation";
+            }
+            return (c.Dbz ?? 0) >= 50 ? "Strong storm" : "Storm";
+        }
+
+        /// <summary>Storm Central's colours for its cell levels (with radar greens for plain storms, which read better on the scope).</summary>
+        internal static Color LevelColor(int level)
+        {
+            switch (level)
+            {
+                case 4: return Color.FromRgb(0xFF, 0x2D, 0xD4);
+                case 3: return Color.FromRgb(0xFF, 0x9F, 0x0A);
+                case 2: return Color.FromRgb(0xFF, 0xD6, 0x0A);
+                case 1: return Color.FromRgb(0xC7, 0xE8, 0x6A);
+            }
+            return Color.FromRgb(0x30, 0xD1, 0x58);
+        }
+
+        private static UIElement Legend()
+        {
+            var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 0) };
+            foreach (var kv in new[] { new KeyValuePair<int, string>(0, "Storm"), new KeyValuePair<int, string>(2, "Hail"), new KeyValuePair<int, string>(3, "Rotation"), new KeyValuePair<int, string>(4, "Tornado sig.") })
+            {
+                row.Children.Add(new Ellipse { Width = 7, Height = 7, Fill = new SolidColorBrush(LevelColor(kv.Key)), Margin = new Thickness(0, 0, 4, 0), VerticalAlignment = VerticalAlignment.Center });
+                var t = W.Text(kv.Value, 10.5, FontWeights.SemiBold, 0.7);
+                t.Margin = new Thickness(0, 0, 11, 0);
+                row.Children.Add(t);
+            }
+            return row;
+        }
+
+        private static readonly TimeSpan Sweep = TimeSpan.FromSeconds(4);
+
+        /// <summary>A point on the scope: `deg` clockwise from north, `frac` of the way out.</summary>
+        private static Point At(double r, double deg, double frac)
+        {
+            double a = deg * Math.PI / 180;
+            return new Point(r + Math.Sin(a) * r * frac, r - Math.Cos(a) * r * frac);
+        }
+
+        /// <summary>
+        /// The radar scope: you in the middle, rings every third of the way out to 100 mi (150 km), a beam sweeping
+        /// round every 4 seconds, and each storm cell as a blip in its level's colour, flaring as the beam passes
+        /// it, with a tail pointing where it's going (half an hour's travel). Animated at a modest frame rate.
+        /// </summary>
+        internal static FrameworkElement Scope(StormStatus s, double d, bool labels, bool animate)
+        {
+            double r = d / 2;
+            var c = new Canvas { Width = d, Height = d };
+            var accent = new SolidColorBrush(Accent);
+            c.Children.Add(new Ellipse { Width = d, Height = d, Fill = new RadialGradientBrush(Color.FromRgb(0x0F, 0x2C, 0x3E), Color.FromRgb(0x04, 0x0E, 0x17)), Stroke = new SolidColorBrush(Color.FromArgb(0x90, Accent.R, Accent.G, Accent.B)), StrokeThickness = 1.2 });
+            var faint = new SolidColorBrush(Color.FromArgb(0x38, Accent.R, Accent.G, Accent.B));
+            for (int i = 1; i <= 2; i++)
+            {
+                double rr = r * i / 3;
+                var ring = new Ellipse { Width = rr * 2, Height = rr * 2, Stroke = faint, StrokeThickness = 0.8 };
+                Canvas.SetLeft(ring, r - rr);
+                Canvas.SetTop(ring, r - rr);
+                c.Children.Add(ring);
+            }
+            c.Children.Add(new Line { X1 = r, Y1 = 2, X2 = r, Y2 = d - 2, Stroke = faint, StrokeThickness = 0.6 });
+            c.Children.Add(new Line { X1 = 2, Y1 = r, X2 = d - 2, Y2 = r, Stroke = faint, StrokeThickness = 0.6 });
+            if (labels)
+            {
+                var north = W.Text("N", 9, FontWeights.SemiBold, 0.55);
+                north.Measure(new Size(50, 50));
+                Canvas.SetLeft(north, r - north.DesiredSize.Width / 2);
+                Canvas.SetTop(north, 3);
+                c.Children.Add(north);
+                // Each ring's distance just inside it, along the east line.
+                for (int i = 1; i <= 3; i++)
+                {
+                    var t = W.Text(ReachText(i), 8.5, FontWeights.Normal, 0.45);
+                    t.Measure(new Size(100, 50));
+                    Canvas.SetLeft(t, r + (r - (i == 3 ? 3 : 0)) * i / 3 - t.DesiredSize.Width - 3);
+                    Canvas.SetTop(t, r + 1);
+                    c.Children.Add(t);
+                }
+            }
+
+            // The beam: a bright leading edge and a fading trail behind it, turning clockwise from north.
+            var beam = new Canvas { Width = d, Height = d, IsHitTestVisible = false };
+            const int steps = 12;
+            for (int i = 0; i < steps; i++)
+            {
+                double a0 = -(i + 1) * 4, a1 = -i * 4;
+                var fig = new PathFigure { StartPoint = new Point(r, r), IsClosed = true };
+                fig.Segments.Add(new LineSegment(At(r, a0, 1), false));
+                fig.Segments.Add(new ArcSegment(At(r, a1, 1), new Size(r, r), 0, false, SweepDirection.Clockwise, false));
+                var wedge = new Path { Data = new PathGeometry(new[] { fig }), Fill = accent, Opacity = 0.42 * (1 - i / (double)steps) * (1 - i / (double)steps) };
+                beam.Children.Add(wedge);
+            }
+            beam.Children.Add(new Line { X1 = r, Y1 = r, X2 = r, Y2 = 1, Stroke = new SolidColorBrush(Color.FromArgb(0xE0, 0xBF, 0xEC, 0xFF)), StrokeThickness = 1.4 });
+            var spin = new RotateTransform(animate ? 0 : 40, r, r);
+            beam.RenderTransform = spin;
+            c.Children.Add(beam);
+
+            // The storms.
+            foreach (var cell in s.Cells.Where(x => x.DistanceKm <= ReachKm).OrderBy(x => x.Level))
+            {
+                double frac = Math.Min(1, cell.DistanceKm / ReachKm) * (r - 4) / r;
+                var p = At(r, cell.BearingDeg, frac);
+                var color = LevelColor(cell.Level);
+                double size = 4.5 + cell.Level * 1.3 + ((cell.Dbz ?? 0) >= 55 ? 1 : 0);
+                if (d < 150) size *= 0.8;
+                var blip = new Canvas { IsHitTestVisible = false };
+                if (cell.HeadingDeg.HasValue && (cell.SpeedKt ?? 0) >= 5)
+                {
+                    double km = cell.SpeedKt.Value * 1.852 * 0.5;                    // half an hour's travel
+                    double len = Math.Min(r * 0.3, km / ReachKm * r);
+                    double a = cell.HeadingDeg.Value * Math.PI / 180;
+                    blip.Children.Add(new Line { X1 = p.X, Y1 = p.Y, X2 = p.X + Math.Sin(a) * len, Y2 = p.Y - Math.Cos(a) * len, Stroke = new SolidColorBrush(Color.FromArgb(0xA0, color.R, color.G, color.B)), StrokeThickness = 1.2, StrokeEndLineCap = PenLineCap.Round });
+                }
+                var halo = new Ellipse { Width = size * 2.4, Height = size * 2.4, Fill = new SolidColorBrush(Color.FromArgb(0x40, color.R, color.G, color.B)) };
+                Canvas.SetLeft(halo, p.X - size * 1.2);
+                Canvas.SetTop(halo, p.Y - size * 1.2);
+                blip.Children.Add(halo);
+                var core = new Ellipse { Width = size, Height = size, Fill = new SolidColorBrush(color) };
+                Canvas.SetLeft(core, p.X - size / 2);
+                Canvas.SetTop(core, p.Y - size / 2);
+                blip.Children.Add(core);
+                if (animate)
+                {
+                    // Bright the moment the beam reaches it, then fading back until the next pass.
+                    blip.Opacity = 0.4;
+                    var flare = new DoubleAnimationUsingKeyFrames { Duration = Sweep, RepeatBehavior = RepeatBehavior.Forever, BeginTime = TimeSpan.FromMilliseconds(Sweep.TotalMilliseconds * cell.BearingDeg / 360) };
+                    flare.KeyFrames.Add(new DiscreteDoubleKeyFrame(1, KeyTime.FromTimeSpan(TimeSpan.Zero)));
+                    flare.KeyFrames.Add(new LinearDoubleKeyFrame(0.4, KeyTime.FromTimeSpan(TimeSpan.FromSeconds(2.6))));
+                    flare.KeyFrames.Add(new LinearDoubleKeyFrame(0.4, KeyTime.FromTimeSpan(Sweep)));
+                    Timeline.SetDesiredFrameRate(flare, 24);
+                    blip.BeginAnimation(UIElement.OpacityProperty, flare);
+                }
+                else blip.Opacity = 0.95;
+                c.Children.Add(blip);
+            }
+
+            // You.
+            var me = new Ellipse { Width = 8, Height = 8, Fill = Brushes.White, Stroke = accent, StrokeThickness = 2 };
+            Canvas.SetLeft(me, r - 4);
+            Canvas.SetTop(me, r - 4);
+            c.Children.Add(me);
+
+            if (animate)
+            {
+                var turn = new DoubleAnimation(0, 360, new Duration(Sweep)) { RepeatBehavior = RepeatBehavior.Forever };
+                Timeline.SetDesiredFrameRate(turn, 24);
+                spin.BeginAnimation(RotateTransform.AngleProperty, turn);
+            }
+            return new Grid { Width = d, Height = d, Children = { c } };
+        }
+
+        // ---- Alerts ----
+
+        private static UIElement AlertsPage(StormStatus s, string size, bool preview)
+        {
+            if (s == null) return Note("Getting warnings…");
+            if (size == "s")
+            {
+                var foot = new StackPanel { VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(12, 0, 12, 4) };
+                foreach (var r in Rows(s, 3, true, false)) foot.Children.Add(r);
+                return foot;
+            }
+            var dock = new DockPanel { LastChildFill = true, Margin = new Thickness(14, 8, 14, 10) };
+            if (size == "l" && !string.IsNullOrEmpty(s.StoryTitle))
+            {
+                var story = new StackPanel { Margin = new Thickness(0, 6, 0, 0) };
+                story.Children.Add(W.Text("STORM CENTRAL STORY", 10, FontWeights.SemiBold, 0.6));
                 var title = W.Text(s.StoryTitle, 12.5, FontWeights.SemiBold);
                 title.TextWrapping = TextWrapping.Wrap;
-                title.TextTrimming = TextTrimming.CharacterEllipsis;
                 title.MaxHeight = 34;
                 story.Children.Add(title);
                 string id = s.StoryId;
                 if (!preview) W.Press(story, () => W.Open(StormCentralService.StoryPage + Uri.EscapeDataString(id)));
                 DockPanel.SetDock(story, Dock.Bottom);
-                st.Children.Add(story);
+                dock.Children.Add(story);
             }
-            var list = new StackPanel { Margin = new Thickness(16, 10, 16, 6) };
-            foreach (var r in Rows(s, string.IsNullOrEmpty(s.StoryTitle) ? 4 : 3, false, true)) list.Children.Add(r);
-            st.Children.Add(list);
-            return st;
-        }
-
-        /// <summary>The logo, "Storm Central" (in the roomy sizes) and the place.</summary>
-        private static FrameworkElement Header(StormStatus s, bool withName)
-        {
-            var sp = new StackPanel();
-            var row = new StackPanel { Orientation = Orientation.Horizontal };
-            var logo = Logo(16);
-            logo.Margin = new Thickness(0, 0, 6, 0);
-            row.Children.Add(logo);
-            var place = W.Text(string.IsNullOrEmpty(s.Place) ? "Storm Central" : s.Place.Split(',')[0], 13, FontWeights.SemiBold);
-            place.MaxWidth = withName ? 150 : 140;
-            row.Children.Add(place);
-            if (s.Gps) { var g = W.Glyph("", 9); g.Margin = new Thickness(4, 1, 0, 0); row.Children.Add(g); }
-            sp.Children.Add(row);
-            if (withName) { var n = W.Text("Storm Central", 10.5, FontWeights.SemiBold, 0.55); n.Margin = new Thickness(22, -1, 0, 0); sp.Children.Add(n); }
-            return sp;
+            var list = new StackPanel();
+            foreach (var r in Rows(s, size == "l" ? 6 : 3, false, size == "l")) list.Children.Add(r);
+            dock.Children.Add(list);
+            return dock;
         }
 
         /// <summary>
         /// What to tell, most urgent first: the warnings out, storms on their way, today's risk, and otherwise that
         /// all is calm. `tight` (the small widget): one line each, as pills; `roomy` (the large one): which way storms move.
         /// </summary>
-        private static List<UIElement> Rows(StormStatus s, int max, bool tight, bool roomy = false)
+        private static List<UIElement> Rows(StormStatus s, int max, bool tight, bool roomy)
         {
             var rows = new List<UIElement>();
             var now = DateTime.UtcNow;
             if (!s.Us)
             {
-                rows.Add(Row(Color.FromRgb(0x8E, 0x8E, 0x93), "Outside the US", tight ? null : "Radar and warnings cover the United States", tight));
+                rows.Add(Row(Color.FromRgb(0x8E, 0x8E, 0x93), "Outside the US", tight ? null : "Warnings and storm tracking cover the United States", tight));
                 return rows;
             }
-            var alerts = s.Alerts.Take(tight ? 1 : 3).ToList();
-            foreach (var a in alerts)
+            foreach (var a in s.Alerts.Take(tight ? 1 : roomy ? 3 : 2))
             {
                 string more = tight && s.Alerts.Count > 1 ? "  +" + (s.Alerts.Count - 1) : "";
                 rows.Add(Row(AlertColor(a.Event), a.Event + more, a.Ends.HasValue && !tight ? "until " + Region.Time(a.Ends.Value.ToLocalTime()) : null, tight));
             }
             var storm = s.Storms.FirstOrDefault(x => x.ArrivesUtc > now.AddMinutes(-2));
             if (storm != null && rows.Count < max)
-                rows.Add(Row(StormColor(storm), StormText(storm), tight ? null : "in " + Minutes(storm.Minutes(now)) + (roomy ? Moving(storm) : ""), tight, tight ? " · " + Minutes(storm.Minutes(now)) : null));
+                rows.Add(Row(LevelColor(storm.Tvs ? 4 : storm.Level), StormText(storm), tight ? null : "in " + Minutes(storm.Minutes(now)) + (roomy ? Moving(storm) : ""), tight, tight ? " · " + Minutes(storm.Minutes(now)) : null));
             if (s.Risk != null && rows.Count < max)
                 rows.Add(Row(RiskColor(s.Risk), RiskName(s.Risk), tight ? null : "Storm Prediction Center, today", tight));
             if (rows.Count == 0)
                 rows.Add(Row(Color.FromRgb(0x30, 0xD1, 0x58), "No warnings", tight ? null : "and no storms heading your way", tight));
-            if (s.Missing.Count > 0 && rows.Count < max && !tight)
-                rows.Add(Row(Color.FromRgb(0x8E, 0x8E, 0x93), "Couldn't load", string.Join(", ", s.Missing.ToArray()), false));
+            var missing = s.Missing.Where(m => m != "air quality" && m != "storm cells").ToArray();
+            if (missing.Length > 0 && rows.Count < max && !tight)
+                rows.Add(Row(Color.FromRgb(0x8E, 0x8E, 0x93), "Couldn't load", string.Join(", ", missing), false));
             return rows.Take(max).ToList();
         }
 
@@ -608,8 +1085,7 @@ namespace MacLook
             var g = new Grid { Margin = new Thickness(0, 2, 0, 2) };
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(13) });
             g.ColumnDefinitions.Add(new ColumnDefinition());
-            var dot = new Ellipse { Width = 8, Height = 8, Fill = new SolidColorBrush(color), VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 5, 0, 0) };
-            g.Children.Add(dot);
+            g.Children.Add(new Ellipse { Width = 8, Height = 8, Fill = new SolidColorBrush(color), VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 5, 0, 0) });
             var st = new StackPanel();
             Grid.SetColumn(st, 1);
             st.Children.Add(W.Text(title, 12.5, FontWeights.SemiBold));
@@ -617,70 +1093,6 @@ namespace MacLook
             g.Children.Add(st);
             return g;
         }
-
-        /// <summary>The radar, filling its space, with a pin on the place at the centre (or a quiet placeholder).</summary>
-        private static UIElement RadarView(StormStatus s, bool square)
-        {
-            var g = new Grid { ClipToBounds = true, Background = new SolidColorBrush(Color.FromRgb(0x2A, 0x2E, 0x35)) };
-            if (s.Radar != null)
-            {
-                var img = new Image { Source = s.Radar, Stretch = Stretch.UniformToFill, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-                RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
-                g.Children.Add(img);
-            }
-            else
-            {
-                var note = W.Text(s.Us ? "Radar unavailable" : "", 11, FontWeights.SemiBold, 0.6);
-                note.HorizontalAlignment = HorizontalAlignment.Center;
-                note.VerticalAlignment = VerticalAlignment.Center;
-                g.Children.Add(note);
-            }
-            if (s.Us)
-            {
-                var pin = new Grid { Width = 14, Height = 14, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false };
-                pin.Children.Add(new Ellipse { Fill = new SolidColorBrush(Accent), Stroke = Brushes.White, StrokeThickness = 2.5 });
-                pin.Effect = new System.Windows.Media.Effects.DropShadowEffect { BlurRadius = 6, ShadowDepth = 0, Opacity = 0.7 };
-                g.Children.Add(pin);
-            }
-            return g;
-        }
-
-        /// <summary>Darkens the radar under the text (top for the place, bottom for the status).</summary>
-        private static UIElement Shade(bool top, bool bottom)
-        {
-            var g = new Grid { IsHitTestVisible = false };
-            if (top) g.Children.Add(new Border { Height = 46, VerticalAlignment = VerticalAlignment.Top, Background = W.Gradient("#B0000000", "#00000000", 90) });
-            if (bottom) g.Children.Add(new Border { Height = 82, VerticalAlignment = VerticalAlignment.Bottom, Background = W.Gradient("#00000000", "#C8000000", 90) });
-            return g;
-        }
-
-        private static UIElement TimeTag(StormStatus s)
-        {
-            if (s.Radar == null) return new Grid();
-            var t = W.Text("Radar " + Region.Time(s.RadarTime), 10, FontWeights.SemiBold, 0.9);
-            return new Border
-            {
-                Background = new SolidColorBrush(Color.FromArgb(150, 0, 0, 0)), CornerRadius = new CornerRadius(6), Padding = new Thickness(6, 1, 6, 2),
-                Margin = new Thickness(8), HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Bottom, Child = t, IsHitTestVisible = false
-            };
-        }
-
-        private static UIElement Waiting(StormCentral.Place p)
-        {
-            var st = new StackPanel { Margin = new Thickness(16, 14, 16, 14) };
-            var row = new StackPanel { Orientation = Orientation.Horizontal };
-            var logo = Logo(16);
-            logo.Margin = new Thickness(0, 0, 6, 0);
-            row.Children.Add(logo);
-            row.Children.Add(W.Text((p.Name ?? "").Split(',')[0], 14, FontWeights.SemiBold));
-            st.Children.Add(row);
-            var t = W.Text("Getting radar and warnings…", 12, FontWeights.Normal, 0.75);
-            t.Margin = new Thickness(0, 6, 0, 0);
-            st.Children.Add(t);
-            return st;
-        }
-
-        // ---- words and colours ----
 
         internal static string Minutes(int m) { return m <= 1 ? "a minute" : m < 60 ? m + " min" : "about an hour"; }
 
@@ -695,12 +1107,8 @@ namespace MacLook
         private static string Moving(StormStatus.Storm s)
         {
             if (s.SpeedKt < 1) return "";
-            string[] dirs = { "N", "NE", "E", "SE", "S", "SW", "W", "NW" };
-            string to = dirs[(int)Math.Round(((s.HeadingDeg % 360) + 360) % 360 / 45) % 8];
-            // Metric with °C (chosen in Settings, or the region's own when it's left on automatic).
-            bool metric = Settings.TempUnit == "c" || (Settings.TempUnit != "f" && RegionInfo.CurrentRegion.IsMetric);
-            double speed = metric ? s.SpeedKt * 1.852 : s.SpeedKt * 1.15078;
-            return ", moving " + to + " at " + Math.Round(speed).ToString(CultureInfo.InvariantCulture) + (metric ? " km/h" : " mph");
+            double speed = Metric ? s.SpeedKt * 1.852 : s.SpeedKt * 1.15078;
+            return ", moving " + Compass(s.HeadingDeg) + " at " + Math.Round(speed).ToString(CultureInfo.InvariantCulture) + (Metric ? " km/h" : " mph");
         }
 
         internal static string RiskName(string cat)
@@ -731,14 +1139,6 @@ namespace MacLook
             return Color.FromRgb(0xC0, 0xE8, 0xC0);
         }
 
-        private static Color StormColor(StormStatus.Storm s)
-        {
-            if (s.Tvs || s.Level >= 4) return Color.FromRgb(0xFF, 0x3B, 0x30);
-            if (s.Level == 3) return Color.FromRgb(0xFF, 0x95, 0x00);
-            if (s.Level >= 1) return Color.FromRgb(0xFF, 0xCC, 0x00);
-            return Color.FromRgb(0x64, 0xD2, 0xFF);
-        }
-
         /// <summary>The National Weather Service's colours for the common ones (as on Storm Central's map); others by type.</summary>
         private static readonly Dictionary<string, string> NwsColors = new Dictionary<string, string>
         {
@@ -761,6 +1161,108 @@ namespace MacLook
 
         private static bool Light(Color c) { return 0.299 * c.R + 0.587 * c.G + 0.114 * c.B > 160; }
 
+        // ---- Air ----
+
+        /// <summary>The EPA's AQI categories and colours.</summary>
+        internal static string AqiName(int aqi)
+        {
+            return aqi <= 50 ? "Good" : aqi <= 100 ? "Moderate" : aqi <= 150 ? "Unhealthy for sensitive groups" : aqi <= 200 ? "Unhealthy" : aqi <= 300 ? "Very unhealthy" : "Hazardous";
+        }
+
+        internal static Color AqiColor(int aqi)
+        {
+            if (aqi <= 50) return Color.FromRgb(0x30, 0xD1, 0x58);
+            if (aqi <= 100) return Color.FromRgb(0xFF, 0xD6, 0x0A);
+            if (aqi <= 150) return Color.FromRgb(0xFF, 0x9F, 0x0A);
+            if (aqi <= 200) return Color.FromRgb(0xFF, 0x45, 0x3A);
+            if (aqi <= 300) return Color.FromRgb(0xBF, 0x5A, 0xF2);
+            return Color.FromRgb(0xA0, 0x1E, 0x40);
+        }
+
+        private static string AqiAdvice(int aqi)
+        {
+            if (aqi <= 50) return "Air quality is good. A great day to be outside.";
+            if (aqi <= 100) return "Fine for most people. Unusually sensitive people may want to take it easier outdoors.";
+            if (aqi <= 150) return "People with heart or lung conditions, older adults and children should limit long or heavy exertion outdoors.";
+            if (aqi <= 200) return "Everyone should cut back on long or heavy exertion outdoors.";
+            if (aqi <= 300) return "Health alert: everyone should avoid long or heavy exertion outdoors.";
+            return "Health warning: stay indoors and keep activity low.";
+        }
+
+        private static string UvName(double uv) { return uv < 3 ? "Low" : uv < 6 ? "Moderate" : uv < 8 ? "High" : uv < 11 ? "Very high" : "Extreme"; }
+
+        private static UIElement AirPage(StormStatus s, string size)
+        {
+            if (s == null) return Note("Getting the air quality…");
+            var air = s.Air;
+            if (air == null || !air.Aqi.HasValue) return Note(s.Missing.Contains("air quality") ? "Couldn't load the air quality." : "No air quality reading here.");
+            int aqi = air.Aqi.Value;
+            var color = new SolidColorBrush(AqiColor(aqi));
+            var big = new StackPanel();
+            big.Children.Add(W.Text("AIR QUALITY", 10, FontWeights.SemiBold, 0.6));
+            var n = W.Text(aqi.ToString(CultureInfo.InvariantCulture), size == "s" ? 40 : 44, FontWeights.Light);
+            n.Margin = new Thickness(-1, -4, 0, -4);
+            big.Children.Add(n);
+            var cat = W.Text(AqiName(aqi), 12, FontWeights.SemiBold);
+            cat.Foreground = color;
+            cat.TextWrapping = TextWrapping.Wrap;
+            big.Children.Add(cat);
+            if (size == "s")
+            {
+                big.Margin = new Thickness(12, 0, 12, 0);
+                big.VerticalAlignment = VerticalAlignment.Center;
+                if (air.Uv.HasValue) big.Children.Add(W.Text("UV " + Math.Round(air.Uv.Value).ToString(CultureInfo.InvariantCulture) + " · " + UvName(air.Uv.Value), 11, FontWeights.Medium, 0.75));
+                return big;
+            }
+            var bars = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            bars.Children.Add(Gauge("AQI (US EPA)", aqi, 300, aqi.ToString(CultureInfo.InvariantCulture), AqiColor(aqi)));
+            if (air.Pm25.HasValue) bars.Children.Add(Gauge("PM2.5", air.Pm25.Value, 75, Math.Round(air.Pm25.Value, 1).ToString(CultureInfo.InvariantCulture) + " µg/m³", Color.FromRgb(0x8E, 0xD8, 0xFF)));
+            if (size == "l" && air.Pm10.HasValue) bars.Children.Add(Gauge("PM10", air.Pm10.Value, 150, Math.Round(air.Pm10.Value).ToString(CultureInfo.InvariantCulture) + " µg/m³", Color.FromRgb(0x8E, 0xD8, 0xFF)));
+            if (air.Ozone.HasValue) bars.Children.Add(Gauge("Ozone", air.Ozone.Value, 200, Math.Round(air.Ozone.Value).ToString(CultureInfo.InvariantCulture) + " µg/m³", Color.FromRgb(0x64, 0xD2, 0xFF)));
+            if (air.Uv.HasValue) bars.Children.Add(Gauge("UV index", air.Uv.Value, 11, Math.Round(air.Uv.Value).ToString(CultureInfo.InvariantCulture) + " " + UvName(air.Uv.Value), Color.FromRgb(0xFF, 0xD6, 0x0A)));
+            if (size == "m")
+            {
+                var g = new Grid { Margin = new Thickness(14, 6, 14, 10) };
+                g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(118) });
+                g.ColumnDefinitions.Add(new ColumnDefinition());
+                big.VerticalAlignment = VerticalAlignment.Center;
+                g.Children.Add(big);
+                Grid.SetColumn(bars, 1);
+                g.Children.Add(bars);
+                return g;
+            }
+            var st = new StackPanel { Margin = new Thickness(16, 10, 16, 0) };
+            st.Children.Add(big);
+            var advice = W.Text(AqiAdvice(aqi), 12, FontWeights.Normal, 0.8);
+            advice.TextWrapping = TextWrapping.Wrap;
+            advice.Margin = new Thickness(0, 6, 0, 12);
+            st.Children.Add(advice);
+            st.Children.Add(bars);
+            return st;
+        }
+
+        /// <summary>A labelled bar: what, how much (as text), and a fill up to `max`.</summary>
+        private static UIElement Gauge(string label, double value, double max, string text, Color color)
+        {
+            var st = new StackPanel { Margin = new Thickness(0, 2, 0, 4) };
+            var top = new DockPanel();
+            var v = W.Text(text, 11, FontWeights.SemiBold, 0.9);
+            DockPanel.SetDock(v, Dock.Right);
+            top.Children.Add(v);
+            top.Children.Add(W.Text(label, 11, FontWeights.SemiBold, 0.65));
+            st.Children.Add(top);
+            var track = new Grid { Height = 5, Margin = new Thickness(0, 3, 0, 0) };
+            track.Children.Add(new Border { CornerRadius = new CornerRadius(2.5), Background = new SolidColorBrush(Color.FromArgb(50, 255, 255, 255)) });
+            double k = Math.Max(0.02, Math.Min(1, value / max));
+            var cols = new Grid();
+            cols.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(k, GridUnitType.Star) });
+            cols.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1 - k, GridUnitType.Star) });
+            cols.Children.Add(new Border { CornerRadius = new CornerRadius(2.5), Background = new SolidColorBrush(color) });
+            track.Children.Add(cols);
+            st.Children.Add(track);
+            return st;
+        }
+
         /// <summary>Storm Central's icon: a radar sweep and a lightning bolt on black.</summary>
         internal static FrameworkElement Logo(double size)
         {
@@ -773,8 +1275,8 @@ namespace MacLook
             var ring = new Ellipse { Width = 28, Height = 28, Stroke = new SolidColorBrush(Color.FromArgb(0x5A, 0x38, 0xBD, 0xF8)), StrokeThickness = 1.5 };
             Canvas.SetLeft(ring, 18); Canvas.SetTop(ring, 18);
             c.Children.Add(ring);
-            c.Children.Add(new System.Windows.Shapes.Path { Data = Geometry.Parse("M32 32 L49 18 A22 22 0 0 1 54 32 Z"), Fill = new SolidColorBrush(Color.FromArgb(0x8C, 0x38, 0xBD, 0xF8)) });
-            c.Children.Add(new System.Windows.Shapes.Path { Data = Geometry.Parse("M35 14 L26 34 h7 l-4 16 L41 28 h-7 z"), Fill = new SolidColorBrush(Color.FromRgb(0xFD, 0xE0, 0x47)) });
+            c.Children.Add(new Path { Data = Geometry.Parse("M32 32 L49 18 A22 22 0 0 1 54 32 Z"), Fill = new SolidColorBrush(Color.FromArgb(0x8C, 0x38, 0xBD, 0xF8)) });
+            c.Children.Add(new Path { Data = Geometry.Parse("M35 14 L26 34 h7 l-4 16 L41 28 h-7 z"), Fill = new SolidColorBrush(Color.FromRgb(0xFD, 0xE0, 0x47)) });
             return new Viewbox { Width = size, Height = size, Child = c, VerticalAlignment = VerticalAlignment.Center };
         }
     }
