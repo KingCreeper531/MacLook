@@ -76,6 +76,12 @@ namespace MacLook
         /// <summary>Told (on the UI thread) how bright what's behind the surface is, 0..255, whenever it changes.</summary>
         public Action<double> Behind;
 
+        /// <summary>
+        /// Other windows of ours to leave out of the grab too (the desktop widgets leave each other out, so a
+        /// neighbour never shows up in a widget's blurred edge).
+        /// </summary>
+        public Func<IntPtr[]> AlsoExclude;
+
         /// <summary>It has put a picture of its own on the surface (until then the surface needs a photo).</summary>
         public bool HasFrame { get; private set; }
 
@@ -195,6 +201,7 @@ namespace MacLook
                 bool wantGlass = GlassWanted == null || GlassWanted();
                 bool wantBrightness = Behind != null;
                 IntPtr me = hwnd;
+                IntPtr[] others = AlsoExclude == null ? null : AlsoExclude();
                 var ui = win.Dispatcher;
                 ThreadPool.QueueUserWorkItem(_ =>
                 {
@@ -210,6 +217,7 @@ namespace MacLook
                         {
                             try
                             {
+                                if (others != null) foreach (var o in others) SetWindowDisplayAffinity(o, WDA_EXCLUDEFROMCAPTURE);
                                 if (!SetWindowDisplayAffinity(me, WDA_EXCLUDEFROMCAPTURE)) failed = true;
                                 else
                                 {
@@ -217,7 +225,11 @@ namespace MacLook
                                     pix = ScreenCapture.CaptureRegion(cx, cy, cw, ch);
                                 }
                             }
-                            finally { SetWindowDisplayAffinity(me, WDA_NONE); }
+                            finally
+                            {
+                                SetWindowDisplayAffinity(me, WDA_NONE);
+                                if (others != null) foreach (var o in others) SetWindowDisplayAffinity(o, WDA_NONE);
+                            }
                         }
                         if (pix != null)
                         {

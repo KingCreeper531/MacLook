@@ -271,7 +271,16 @@ namespace MacLook
             catch (Exception ex) { Program.Log(ex); }
         }
 
-        // ---- glass: the wallpaper itself, never the windows above the widgets ----
+        public static bool Dimmed { get { return dimmed; } }
+
+        /// <summary>Every widget window that's showing, except one (for leaving them out of each other's glass).</summary>
+        public static IntPtr[] WindowsExcept(Window me)
+        {
+            return Placed.Where(w => w.Window != null && w.Window != me && w.Window.IsVisible)
+                         .Select(w => new WindowInteropHelper(w.Window).Handle).Where(h => h != IntPtr.Zero).ToArray();
+        }
+
+        // ---- glass: a picture of the wallpaper, until live glass has a real grab of what's behind ----
 
         private static Pix backdrop;
         private static string backdropKey;
@@ -443,12 +452,38 @@ namespace MacLook
             Show();
             Restack();
             Glass();
+            StartLive();
         }
 
         public void Rebuild()
         {
             Build();
-            if (IsVisible) { UpdateLayout(); Glass(); }
+            if (IsVisible) { UpdateLayout(); Glass(); StartLive(); }
+        }
+
+        private LiveGlass live;
+
+        /// <summary>Live glass has drawn what's really behind this widget (not the stand-in wallpaper picture).</summary>
+        public bool ShowsLiveGlass { get { return live != null && live.HasFrame; } }
+
+        /// <summary>
+        /// The glass follows what's really behind the widget, like the Dock's: a live wallpaper (Wallpaper Engine,
+        /// Lively, a video) as it looks right now, not a preview picture of it. The wallpaper picture is only a
+        /// stand-in until the first grab, and where Windows can't do live glass.
+        /// </summary>
+        private void StartLive()
+        {
+            if (live != null) { live.Stop(); live = null; }
+            if (body == null || body.Background != null || LiveGlass.Unsupported) return;   // weather draws its own sky
+            live = new LiveGlass(this, card, () => GlassStyles.Fresh(GlassStyles.Widget), () => !Widgets.Dimmed);
+            live.AlsoExclude = () => Widgets.WindowsExcept(this);
+            live.Start();
+        }
+
+        protected override void OnClosed(EventArgs e)
+        {
+            if (live != null) { live.Stop(); live = null; }
+            base.OnClosed(e);
         }
 
         private void Glass()

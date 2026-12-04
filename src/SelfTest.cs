@@ -138,6 +138,13 @@ namespace MacLook
                 report.Add("first-start widgets: " + string.Join(", ", Widgets.Placed.Select(w => w.Kind + "/" + w.Size + " at " + Math.Round(w.X) + "," + Math.Round(w.Y))));
                 foreach (var w in Widgets.Placed.ToList()) Shot(w.Window, "widget-" + w.Kind + "-" + w.Size);
             });
+            // The glass is a live grab of what's behind each widget (other widgets left out), not a wallpaper picture.
+            Step(1200, () =>
+            {
+                var glassy = Widgets.Placed.Where(w => w.Kind != "weather").ToList();
+                report.Add("live glass: " + glassy.Count(w => w.Window.ShowsLiveGlass) + " of " + glassy.Count + " glass widgets show what's behind them" +
+                           (LiveGlass.Unsupported ? " (this Windows can't, so they use the wallpaper picture)" : ""));
+            });
             // Every other kind and size.
             var more = new[] { "weather s", "weather l", "claude s", "ai m", "ollama m", "ollama l", "clock m", "calendar m", "calendar l" };
             foreach (var m in more)
