@@ -660,7 +660,7 @@ namespace MacLook
             actions.Padding = new Thickness(10);
             var grid = new UniformGrid { Columns = 2 };
             grid.Children.Add(ActionTile("", "Notifications", () => Native.PressKeys(Native.VK_WIN, (byte)'N'), new Thickness(0, 0, 5, 0)));
-            grid.Children.Add(ActionTile("", "Widgets", () => Native.PressKeys(Native.VK_WIN, (byte)'W'), new Thickness(5, 0, 0, 0)));
+            grid.Children.Add(ActionTile("", "Edit Widgets", () => Gallery.Show(), new Thickness(5, 0, 0, 0)));
             actions.Child = grid;
             stack.Children.Add(Spaced(WithShadow(actions, 24)));
         }

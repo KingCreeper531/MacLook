@@ -557,6 +557,14 @@ namespace MacLook
                 Row("Show indicators for open apps", null, Toggle(Settings.ShowIndicators, v => Settings.ShowIndicators = v)),
                 Row("Animate opening apps", "Icons bounce while an app starts.", Toggle(Settings.BounceOnLaunch, v => Settings.BounceOnLaunch = v))));
 
+            page.Children.Add(Caption("Widgets"));
+            page.Children.Add(Group(
+                Row("Show widgets on desktop", "Weather from Storm Central, Claude and other AI, clocks and more, sitting on the desktop under your windows. Drag to move them, right-click to resize or remove.",
+                    Toggle(Settings.ShowWidgets, v => Settings.ShowWidgets = v)),
+                Row("Fade widgets while an app is in front", "Like macOS, they step back so your windows stand out, and come up again when you click the desktop.",
+                    Toggle(Settings.WidgetsDim, v => Settings.WidgetsDim = v)),
+                Row("Add or change widgets", null, Button("Edit Widgets…", () => Gallery.Show()))));
+
             page.Children.Add(Caption("Apps in the Dock"));
             page.Children.Add(DockEditor());
         }

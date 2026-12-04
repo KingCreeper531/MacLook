@@ -101,8 +101,8 @@ namespace MacLook
                 {
                     bool wasDark = Theme.Dark;
                     Theme.Load();
-                    if (wasDark != Theme.Dark) { Theme.Apply(app.Resources); RefreshGlass(); }
-                    if (e.Category == UserPreferenceCategory.Desktop) RecaptureDesktopSoon();   // wallpaper changed
+                    if (wasDark != Theme.Dark) { Theme.Apply(app.Resources); RefreshGlass(); Widgets.Refresh(); }
+                    if (e.Category == UserPreferenceCategory.Desktop) { RecaptureDesktopSoon(); Widgets.Refresh(); }   // wallpaper changed
                 }));
             SystemEvents.DisplaySettingsChanged += (s, e) =>
                 app.Dispatcher.BeginInvoke(new Action(() => { MenuBar.Reposition(); Dock.Reposition(); RecaptureDesktopSoon(); }));
@@ -172,9 +172,11 @@ namespace MacLook
                         else SelfTest.RunWindows(selftest, args[wa + 1], 10);
                     }
                     else if (Array.IndexOf(args, "--cpu") >= 0) SelfTest.RunCpu(selftest);
+                    else if (Array.IndexOf(args, "--widgets") >= 0) SelfTest.RunWidgets(selftest);
                     else SelfTest.Run(selftest);
                     return;
                 }
+                Try(Widgets.Start);
                 Try(WinKey.Install);
                 Try(WindowAnimator.Install);
                 Try(HotCorners.Start);
@@ -230,6 +232,7 @@ namespace MacLook
             IsFullscreen = fs;
             Try(() => MiniPlayer.SetFullscreen(fs));   // the floating mini player stays out of games too
             if (!started || recapturing) return;   // RecaptureDesktop checks IsFullscreen when it finishes
+            Try(Widgets.Apply);   // widgets stay out of fullscreen games and videos
             if (fs) { MenuBar.Hide(); Dock.Hide(); }
             else if (recapturePending) { recapturePending = false; RecaptureDesktop(); }
             else { MenuBar.Show(); Dock.Show(); }
@@ -264,6 +267,8 @@ namespace MacLook
                 MenuBar.RegisterShortcuts();
                 WindowButtons.Refresh();
                 ClipboardHistory.Start();   // starts or stops with its setting
+                Widgets.Apply();
+                Widgets.Refresh();          // icon style, glass, theme
                 // Live glass just switched off: the bars need a fresh desktop photo instead.
                 if (liveWas && !Settings.LiveGlass) RecaptureDesktop();
                 liveWas = Settings.LiveGlass;
@@ -378,6 +383,7 @@ namespace MacLook
             if (cleaned) return;
             cleaned = true;
             if (Headless) return;   // the self-test changed nothing that needs putting back
+            Try(Widgets.Stop);
             Try(WinKey.Uninstall);
             Try(WindowAnimator.Uninstall);
             Try(WindowButtons.Stop);

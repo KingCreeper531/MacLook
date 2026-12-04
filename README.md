@@ -8,6 +8,12 @@ A macOS-style desktop for Windows 11, rendered in liquid glass. One small `.exe`
 - **Dock** with spring-physics magnification, bounce on launch, open-app dots, Downloads and Recycle Bin. It auto-hides over your windows, pops up when your mouse touches the bottom edge, and stays up when nothing covers it.
 - **Liquid glass** everywhere: the dock, menu bar, menus and panels frost and bend what's behind them, with curved, refracting edges and light catching the rim. The Dock, menu bar and System Settings follow what's really behind them (live wallpapers too), and a **Liquid Glass** slider in Control Center goes from crystal clear to frosted.
 - **Launchpad**: tap the Windows key for pages of apps (7 × 5, page dots, swipe / scroll / arrow keys to flip), with search. Shortcuts to apps you've uninstalled are left out.
+- **Desktop widgets** in Small, Medium and Large, on glass that comes from your wallpaper. They sit on the desktop behind your windows and fade back while an app is in front. Drag them around, right-click to resize or remove, and add more from **Edit Widgets…** (Notification Center or System Settings → Desktop & Dock).
+  - **Weather** for the place set in Storm Central, or a city you type in: hourly and 5-day forecast, and severe-weather alerts in the US. Forecasts come from Open-Meteo and alerts from the National Weather Service. The only data sent is your location, rounded to about a kilometre.
+  - **Claude**: ask from the desktop and the Claude app opens with your question, or jump to Claude Code or Cowork. Uses the web if the app isn't installed.
+  - **Ask AI**: one box for Claude, ChatGPT, Gemini, Copilot, Perplexity and Ollama. Gemini and Copilot can't be handed a question in a link, so it's copied for you to paste.
+  - **Ollama**: answers from a model on your own PC, typed out as it thinks, with nothing sent anywhere.
+  - **Clock** (analog or world clock), **Calendar**, and **App Shortcut** for any app you like.
 - **Mission Control** (Ctrl+Alt+Up): every open window as a live thumbnail that flies out from where it really is, with a Spaces strip of your Windows virtual desktops along the top.
 - **Spotlight** (Alt+Space): Apps, Files, Actions and Clipboard tabs, a calculator and web search. Clipboard history stays in memory only and skips passwords that apps mark as private.
 - **Control Center** and **Notification Center** with display brightness (laptop screens and DDC/CI monitors), volume, dark mode, Stage Manager, media controls, a calendar and more.

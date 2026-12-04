@@ -67,6 +67,7 @@ namespace MacLook
         public static GlassStyle MenuBar { get { return Adj(new GlassStyle { Name = "MenuBar", Blur = 3, Bezel = 0, Refraction = 0, Tint = BarTint, TintAmount = Theme.Dark ? 0.28 : 0.24, Saturation = 1.35, Highlight = 0.35 }); } }
         public static GlassStyle Menu { get { return Adj(new GlassStyle { Name = "Menu", Blur = 14, Bezel = 10, Refraction = 9, Tint = PanelTint, TintAmount = 0.62, Saturation = 1.7, Highlight = 0.75 }); } }
         public static GlassStyle Panel { get { return Adj(new GlassStyle { Name = "Panel", Blur = 18, Bezel = 16, Refraction = 12, Tint = PanelTint, TintAmount = 0.48, Saturation = 1.7, Highlight = 0.85 }); } }
+        public static GlassStyle Widget { get { return Adj(new GlassStyle { Name = "Widget", Blur = 16, Bezel = 16, Refraction = 12, Tint = PanelTint, TintAmount = 0.42, Saturation = 1.7, Highlight = 0.85 }); } }
         public static GlassStyle Window { get { return Adj(new GlassStyle { Name = "Window", Blur = 22, Bezel = 14, Refraction = 10, Tint = PanelTint, TintAmount = 0.72, Saturation = 1.6, Highlight = 0.7 }); } }
     }
 
@@ -98,15 +99,23 @@ namespace MacLook
         private static Pix Backdrop()
         {
             if (backdrop != null || string.IsNullOrEmpty(TestBackdrop)) return backdrop;
+            backdrop = FillScreen(TestBackdrop);
+            if (backdrop == null) TestBackdrop = null;
+            return backdrop;
+        }
+
+        /// <summary>A picture scaled to cover the main screen, like Windows draws a "Fill" wallpaper (null if it can't be read).</summary>
+        public static Pix FillScreen(string path)
+        {
             try
             {
                 var b = System.Windows.Forms.Screen.PrimaryScreen.Bounds;
-                using (var img = System.Drawing.Image.FromFile(TestBackdrop))
+                using (var img = System.Drawing.Image.FromFile(path))
                 using (var bmp = new System.Drawing.Bitmap(b.Width, b.Height, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
                 {
                     using (var g = System.Drawing.Graphics.FromImage(bmp))
                     {
-                        // "Fill", like Windows draws wallpapers: cover the screen, crop the overflow.
+                        // "Fill": cover the screen, crop the overflow.
                         double k = Math.Max(b.Width / (double)img.Width, b.Height / (double)img.Height);
                         int dw = (int)Math.Ceiling(img.Width * k), dh = (int)Math.Ceiling(img.Height * k);
                         g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
@@ -115,11 +124,10 @@ namespace MacLook
                     var data = bmp.LockBits(new System.Drawing.Rectangle(0, 0, b.Width, b.Height), System.Drawing.Imaging.ImageLockMode.ReadOnly, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
                     var d = new int[b.Width * b.Height];
                     try { Marshal.Copy(data.Scan0, d, 0, d.Length); } finally { bmp.UnlockBits(data); }
-                    backdrop = new Pix { X = b.Left, Y = b.Top, W = b.Width, H = b.Height, D = d };
+                    return new Pix { X = b.Left, Y = b.Top, W = b.Width, H = b.Height, D = d };
                 }
             }
-            catch (Exception ex) { Program.Log(ex); TestBackdrop = null; }
-            return backdrop;
+            catch (Exception ex) { Program.Log(ex); return null; }
         }
 
         private static Pix Pattern(int x, int y, int w, int h)

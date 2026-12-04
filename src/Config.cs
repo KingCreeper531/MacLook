@@ -257,7 +257,10 @@ namespace MacLook
         public static bool ClipboardHistory = true;        // Spotlight keeps recent copied text (in memory only)
         public static bool StageManager = false;
         public static bool TilingPreview = true;           // drag a window to the left / right edge to tile it
-        public static bool WindowSpring = true;            // a released window settles with a small spring
+        public static bool WindowSpring = true;
+        public static bool ShowWidgets = true;             // desktop widgets (weather, Claude, clock...)
+        public static bool WidgetsDim = true;              // widgets fade back while an app is in front, like macOS
+        public static bool WidgetsSeeded = false;          // the first set of widgets was placed once            // a released window settles with a small spring
         // Internal
         public static string OriginalWallpaper = "";
         public static bool BuiltinsAdded = false;

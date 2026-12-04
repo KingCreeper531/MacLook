@@ -85,8 +85,206 @@ namespace MacLook
             Step(10, () => { Settings.MenuBarStyle = "transparent"; Program.MenuBar.ApplyGlass(); });
             Step(3000, start);
             Step(10000, stop("transparent bar, track playing"));
-            Step(10, () => { Settings.MenuBarStyle = keepStyle; Program.MenuBar.ApplyGlass(); });
+            // The desktop widgets showing (the four you get first, plus a world clock and Ask AI): two clocks tick
+            // every second, so this is the one to watch. Kept in the test folder, weather made up.
+            Step(10, () =>
+            {
+                Settings.MenuBarStyle = "glass"; Program.MenuBar.ApplyGlass();
+                string file = Path.Combine(dir, "widgets.txt");
+                if (File.Exists(file)) File.Delete(file);
+                Widgets.UseFile(file);
+                WeatherService.Fake = FakeWeather(2, true, false);
+                Settings.WidgetsSeeded = false;
+                Widgets.Start();
+                Widgets.Add("clock", "m");
+                Widgets.Add("ai", "m");
+            });
+            Step(3000, start);
+            Step(10000, () => { stop("glass, track, " + Widgets.Placed.Count + " widgets")(); });
+            Step(10, () => { Widgets.Stop(); Settings.MenuBarStyle = keepStyle; Program.MenuBar.ApplyGlass(); });
             Next(0);
+        }
+
+        // ------------------------------------------------------------------ widgets (--widgets)
+
+        /// <summary>
+        /// --selftest dir --widgets: every widget in every size, the gallery, the faded look, and what the Claude
+        /// and AI buttons would open (logged, never opened). Widgets are kept in the test folder, and the weather
+        /// is made up, so nothing is sent anywhere.
+        /// </summary>
+        public static void RunWidgets(string folder)
+        {
+            dir = folder;
+            Directory.CreateDirectory(dir);
+            foreach (var f in Directory.GetFiles(dir, "*.png")) File.Delete(f);
+            Program.LogHook = s =>
+            {
+                if (s.Contains("Exception") || s.Contains("   at ")) errors.Add(s);
+                else report.Add("  log: " + (s.Length > 300 ? s.Substring(0, 300) + "..." : s));
+            };
+            string file = Path.Combine(dir, "widgets.txt");
+            if (File.Exists(file)) File.Delete(file);
+            Widgets.UseFile(file);
+            var sc = StormCentral.Location();
+            report.Add("Storm Central installed: " + StormCentral.Installed + ", location found: " + (sc != null) + (sc != null ? " (" + (sc.Gps ? "GPS" : "picked") + ", " + (sc.Celsius ? "C" : "F") + ")" : ""));
+            report.Add("Claude app installed: " + ClaudeWidget.Installed + ", Ollama installed: " + OllamaWidget.Installed);
+            WeatherService.Fake = FakeWeather(2, true, false);
+            Step(2500, () => { Settings.WidgetsSeeded = false; Widgets.Start(); });
+            Step(1500, () =>
+            {
+                report.Add("first-start widgets: " + string.Join(", ", Widgets.Placed.Select(w => w.Kind + "/" + w.Size + " at " + Math.Round(w.X) + "," + Math.Round(w.Y))));
+                foreach (var w in Widgets.Placed.ToList()) Shot(w.Window, "widget-" + w.Kind + "-" + w.Size);
+            });
+            // Every other kind and size.
+            var more = new[] { "weather s", "weather l", "claude s", "ai m", "ollama m", "ollama l", "clock m", "calendar m", "calendar l" };
+            foreach (var m in more)
+            {
+                var p = m.Split(' ');
+                Step(300, () => { var w = Widgets.Add(p[0], p[1]); if (w == null) report.Add("could not add " + m); });
+                Step(900, () => { var w = Widgets.Placed.Last(); Shot(w.Window, "widget-" + w.Kind + "-" + w.Size); });
+            }
+            Step(300, () =>
+            {
+                var a = AiApps.ByName("File Explorer", "Calculator");
+                Widgets.Add("app", "s", a == null ? "" : a.Key);
+            });
+            Step(900, () => { var w = Widgets.Placed.Last(); Shot(w.Window, "widget-app-s"); });
+            // Weather with no place yet: the city box.
+            Step(300, () => Widgets.Add("weather", "m", "-"));
+            Step(900, () => { var w = Widgets.Placed.Last(); Shot(w.Window, "weather-no-place"); Widgets.Remove(w); });
+            Step(600, () => { });
+            Step(10, () => report.Add("all widgets: " + Widgets.Placed.Count + ", overlapping pairs: " + Overlapping()));
+
+            // Weather in other skies, and with a warning out.
+            foreach (var v in new[] { new object[] { 0, false, false, "night-clear" }, new object[] { 73, true, false, "snow" }, new object[] { 95, true, true, "storm-warning" }, new object[] { 63, true, false, "rain" } })
+            {
+                var vv = v;
+                Step(10, () => { WeatherService.Fake = FakeWeather((int)vv[0], (bool)vv[1], (bool)vv[2]); });
+                Step(1300, () => { var w = Widgets.Placed.First(x => x.Kind == "weather" && x.Size == "m"); Shot(w.Window, "weather-" + (string)vv[3]); });
+            }
+            Step(10, () => { WeatherService.Fake = FakeWeather(2, true, false); });
+
+            // What the buttons do (logged, not opened).
+            Step(500, () =>
+            {
+                var claude = Widgets.Placed.First(x => x.Kind == "claude" && x.Size == "m");
+                TypeInto(claude.Window, "How do tornadoes form?");
+                var ai = Widgets.Placed.First(x => x.Kind == "ai");
+                TypeInto(ai.Window, "Plan a weekend trip");
+                Click(ai.Window, "ChatGPT");
+                TypeInto(ai.Window, "Explain radar");
+                Click(ai.Window, "Gemini");
+                Click(ai.Window, "Perplexity");
+                var ol = Widgets.Placed.First(x => x.Kind == "ollama" && x.Size == "l");
+                TypeInto(ol.Window, "Write a haiku about rain");
+                Click(claude.Window, "Claude Code");
+                Click(Widgets.Placed.First(x => x.Kind == "app").Window, null);
+                Click(Widgets.Placed.First(x => x.Kind == "weather").Window, null);
+            });
+            Step(900, () =>
+            {
+                Shot(Widgets.Placed.First(x => x.Kind == "ollama" && x.Size == "l").Window, "widget-ollama-answer");
+                Shot(Widgets.Placed.First(x => x.Kind == "ai").Window, "widget-ai-after");
+            });
+            // An app comes to the front: they fade back. Then the desktop is clicked: they come up.
+            Step(10, () => Widgets.SetDimmed(true));
+            Step(700, () => { var w = Widgets.Placed.First(); Shot(w.Window, "widget-faded"); report.Add("  faded opacity: " + w.Window.Opacity.ToString("0.00")); });
+            Step(10, () => Widgets.SetDimmed(false));
+            Step(700, () => report.Add("  back up opacity: " + Widgets.Placed.First().Window.Opacity.ToString("0.00")));
+            // Resize, move by dragging is live-only; remove, then the file must match.
+            Step(10, () => { var w = Widgets.Placed.First(x => x.Kind == "clock" && x.Size == "s"); Widgets.Resize(w, "m"); });
+            Step(800, () => { var w = Widgets.Placed.First(x => x.Kind == "clock" && x.Size == "m"); Shot(w.Window, "widget-clock-resized"); });
+            Step(10, () => { var w = Widgets.Placed.First(x => x.Kind == "calendar" && x.Size == "l"); Widgets.Remove(w); });
+            Step(600, () =>
+            {
+                var lines = File.ReadAllLines(file).Where(l => !l.StartsWith("#")).ToList();
+                report.Add("widgets.txt: " + lines.Count + " widgets saved, " + Widgets.Placed.Count + " placed, calendar/l removed: " + !lines.Any(l => l.StartsWith("calendar | l")));
+            });
+            // The gallery: weather, Claude, then picking an app.
+            Step(10, () => Gallery.Show("weather"));
+            Step(1200, () => Shot(Gallery.Window, "gallery-weather"));
+            Step(10, () => Gallery.Show("claude"));
+            Step(900, () => Shot(Gallery.Window, "gallery-claude"));
+            Step(10, () => Gallery.Show("ai"));
+            Step(900, () => Shot(Gallery.Window, "gallery-ai"));
+            Step(10, () => Gallery.PickApp(null));
+            Step(1500, () => Shot(Gallery.Window, "gallery-pick-app"));
+            Step(10, () => Gallery.Close());
+            Step(600, () =>
+            {
+                report.Add("gallery closed: " + !Gallery.IsOpen);
+                var ca = AiApps.ByName("Claude");
+                report.Add("Claude in the app list: " + (ca == null ? "no" : (ca.Path.Contains("!") ? "Store package" : "desktop shortcut") + ", own logo from the package: " + (ca.Path.Contains("!") && AiApps.PackageLogo(ca.Path) != null)));
+            });
+            Next(0);
+        }
+
+        private static int Overlapping()
+        {
+            int n = 0;
+            var all = Widgets.Placed;
+            for (int i = 0; i < all.Count; i++)
+                for (int j = i + 1; j < all.Count; j++)
+                {
+                    var a = WidgetSizes.Of(all[i].Size);
+                    var ra = new Rect(all[i].X, all[i].Y, a.Width, a.Height);
+                    var b = WidgetSizes.Of(all[j].Size);
+                    if (ra.IntersectsWith(new Rect(all[j].X, all[j].Y, b.Width, b.Height))) n++;
+                }
+            return n;
+        }
+
+        private static Forecast FakeWeather(int code, bool day, bool warning)
+        {
+            var f = new Forecast { Place = "Cupertino, CA", Gps = true, Temp = code >= 71 && code <= 77 ? 28 : day ? 64 : 49, Hi = 68, Lo = 47, Code = code, Day = day, Fetched = DateTime.Now };
+            string[] hrs = { "Now", "8PM", "9PM", "10PM", "11PM", "12AM" };
+            for (int i = 0; i < 6; i++) f.Hours.Add(new Forecast.Hour { Label = hrs[i], Code = i < 2 ? code : (i % 2 == 0 ? 2 : 3), Day = day && i < 3, Temp = f.Temp - i });
+            string[] days = { "Today", "Fri", "Sat", "Sun", "Mon" };
+            int[] codes = { code, 61, 0, 3, 95 };
+            for (int i = 0; i < 5; i++) f.Days.Add(new Forecast.DayF { Label = days[i], Code = codes[i], Lo = 44 + i, Hi = 60 + i * 3, Rain = i == 1 ? 70 : i == 4 ? 40 : 0 });
+            if (warning) { f.Alerts.Add("Tornado Warning"); f.Alerts.Add("Flood Watch"); f.AlertLevel = "Extreme"; }
+            return f;
+        }
+
+        private static IEnumerable<T> All<T>(DependencyObject d) where T : DependencyObject
+        {
+            if (d == null) yield break;
+            var t = d as T;
+            if (t != null) yield return t;
+            int n = VisualTreeHelper.GetChildrenCount(d);
+            for (int i = 0; i < n; i++)
+                foreach (var c in All<T>(VisualTreeHelper.GetChild(d, i))) yield return c;
+        }
+
+        /// <summary>Type into the widget's text box and press Enter.</summary>
+        private static void TypeInto(Window w, string text)
+        {
+            var tb = All<System.Windows.Controls.TextBox>(w).FirstOrDefault();
+            if (tb == null) { report.Add("  no text box in " + w.Title); return; }
+            tb.Text = text;
+            var e = new System.Windows.Input.KeyEventArgs(System.Windows.Input.Keyboard.PrimaryDevice, PresentationSource.FromVisual(w), Environment.TickCount, System.Windows.Input.Key.Enter) { RoutedEvent = System.Windows.Input.Keyboard.KeyDownEvent };
+            tb.RaiseEvent(e);
+        }
+
+        /// <summary>Press and release the button showing this text (null: the widget itself).</summary>
+        private static void Click(Window w, string label)
+        {
+            FrameworkElement target = null;
+            if (label == null) target = All<FrameworkElement>(w).FirstOrDefault(x => x.Tag as string == "widget-card") ?? All<FrameworkElement>(w).FirstOrDefault(x => x.Tag as string == "widget-button" && !(x is System.Windows.Controls.ScrollViewer));
+            else
+            {
+                var t = All<TextBlock>(w).FirstOrDefault(x => x.Text == label);
+                for (DependencyObject d = t; d != null; d = VisualTreeHelper.GetParent(d))
+                {
+                    var fe = d as FrameworkElement;
+                    if (fe != null && fe.Tag as string == "widget-button") { target = fe; break; }
+                }
+            }
+            if (target == null) { report.Add("  nothing to click for " + (label ?? "the widget") + " in " + w.Title); return; }
+            var dn = new System.Windows.Input.MouseButtonEventArgs(System.Windows.Input.Mouse.PrimaryDevice, Environment.TickCount, System.Windows.Input.MouseButton.Left) { RoutedEvent = UIElement.MouseLeftButtonDownEvent };
+            target.RaiseEvent(dn);
+            var up = new System.Windows.Input.MouseButtonEventArgs(System.Windows.Input.Mouse.PrimaryDevice, Environment.TickCount, System.Windows.Input.MouseButton.Left) { RoutedEvent = UIElement.MouseLeftButtonUpEvent };
+            target.RaiseEvent(up);
         }
 
         private static string Foreground()
