@@ -16,7 +16,8 @@ $refs = @(
     "/r:$env:WINDIR\System32\WinMetadata\Windows.Foundation.winmd",
     "/r:$env:WINDIR\System32\WinMetadata\Windows.Media.winmd",
     "/r:$env:WINDIR\System32\WinMetadata\Windows.Storage.winmd",
-    "/r:$env:WINDIR\System32\WinMetadata\Windows.System.winmd"
+    "/r:$env:WINDIR\System32\WinMetadata\Windows.System.winmd",
+    "/r:$env:WINDIR\System32\WinMetadata\Windows.Devices.winmd"
 )
 function Compile([string[]]$extra) {
     & "$fw\csc.exe" /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 @refs @extra

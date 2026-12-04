@@ -265,13 +265,13 @@ namespace MacLook
             get
             {
                 return StormCentral.Installed ? "Storm Central's forecast and severe-weather alerts for your location."
-                                              : "The forecast for a city you choose.";
+                                              : "The forecast where you are, or for a city you choose.";
             }
         }
         public override string Glyph { get { return "\uE9CA"; } }
         public override string[] Sizes { get { return new[] { "s", "m", "l" }; } }
 
-        /// <summary>A city typed into the widget ("lat,lon,name,C|F") wins; otherwise Storm Central's place.</summary>
+        /// <summary>A city typed into the widget ("lat,lon,name,C|F") wins; otherwise Storm Central's place, or where Windows says this PC is.</summary>
         internal static StormCentral.Place PlaceFor(WidgetSpec spec)
         {
             var p = PlaceFromData(spec);
@@ -292,7 +292,7 @@ namespace MacLook
                 if (p.Length == 4 && double.TryParse(p[0], NumberStyles.Float, ci, out lat) && double.TryParse(p[1], NumberStyles.Float, ci, out lon))
                     return new StormCentral.Place { Lat = lat, Lon = lon, Celsius = p[2] == "C", Name = p[3] };
             }
-            return StormCentral.Location();
+            return StormCentral.Location() ?? DeviceLocation.Current();
         }
 
         public override WidgetBody Build(WidgetSpec spec, bool preview)
@@ -302,12 +302,17 @@ namespace MacLook
             int shown = -1;
             var place = PlaceFor(spec);
             DateTime placeRead = DateTime.Now;
+            int located = DeviceLocation.Version;
             Action draw = () =>
             {
-                // Storm Central's place may change while we run: look again now and then.
-                if ((DateTime.Now - placeRead).TotalMinutes > 5) { place = PlaceFor(spec); placeRead = DateTime.Now; }
+                // Storm Central's place may change while we run: look again now and then, and as soon as Windows
+                // has found (or refused) this PC's location.
+                if ((DateTime.Now - placeRead).TotalMinutes > 5 || located != DeviceLocation.Version)
+                {
+                    place = PlaceFor(spec); placeRead = DateTime.Now; located = DeviceLocation.Version;
+                }
                 var f = WeatherService.For(place);
-                int version = f == null ? -2 - (place == null ? 1 : 0) : WeatherService.Version;
+                int version = f == null ? (place == null ? -3 - located : -2) : WeatherService.Version;
                 if (version == shown) return;
                 shown = version;
                 if (f == null)
@@ -495,12 +500,29 @@ namespace MacLook
             return st;
         }
 
-        /// <summary>No place yet: point at Storm Central, or let you type a city. (The Storm Central widget asks the same way.)</summary>
-        internal static UIElement NoPlace(WidgetSpec spec, bool preview, string title = "Weather")
+        /// <summary>A found city as a widget stores it: "lat,lon,C|F,name".</summary>
+        internal static string CityData(StormCentral.Place p)
+        {
+            var ci = CultureInfo.InvariantCulture;
+            return p.Lat.ToString("0.00", ci) + "," + p.Lon.ToString("0.00", ci) + "," + (p.Celsius ? "C" : "F") + "," + p.Name.Replace("|", " ");   // the name is the last part: its commas are fine
+        }
+
+        /// <summary>
+        /// No place yet: point at Storm Central, or let you type a city. (The Storm Central widget asks the same way,
+        /// and stores the city with its own `keep`, which holds on to the rest of its data, like the tab it shows.)
+        /// </summary>
+        internal static UIElement NoPlace(WidgetSpec spec, bool preview, string title = "Weather", Action<string> keep = null)
         {
             var st = new StackPanel { Margin = new Thickness(16, 14, 16, 14) };
             st.Children.Add(W.Text(title, 15, FontWeights.SemiBold));
-            var hint = W.Text(StormCentral.Installed ? "Pick a place in Storm Central, or type a city:" : "Type a city:", 12, FontWeights.Normal, 0.8);
+            // Asked for a city on purpose ("Choose a City…"), or nothing told us where this PC is.
+            bool choosing = (spec.Data ?? "").EndsWith("-");
+            string ask = choosing ? "Type a city:"
+                       : DeviceLocation.Looking ? "Finding where you are… or type a city:"
+                       : DeviceLocation.TurnedOff ? (StormCentral.Installed ? "Pick a place in Storm Central, turn on location in Windows, or type a city:"
+                                                                            : "Turn on location in Windows (Settings › Privacy & security › Location), or type a city:")
+                       : StormCentral.Installed ? "Pick a place in Storm Central, or type a city:" : "Type a city:";
+            var hint = W.Text(ask, 12, FontWeights.Normal, 0.8);
             hint.TextWrapping = TextWrapping.Wrap;
             hint.Margin = new Thickness(0, 4, 0, 8);
             st.Children.Add(hint);
@@ -517,8 +539,8 @@ namespace MacLook
                     ui.BeginInvoke(new Action(() =>
                     {
                         if (p == null) { hint.Text = "Couldn't find " + city + ". Try another spelling:"; return; }
-                        var ci = CultureInfo.InvariantCulture;
-                        spec.Data = p.Lat.ToString("0.00", ci) + "," + p.Lon.ToString("0.00", ci) + "," + (p.Celsius ? "C" : "F") + "," + p.Name.Replace(",", " ");
+                        string data = CityData(p);
+                        if (keep != null) keep(data); else spec.Data = data;
                         Widgets.DataChanged(spec, true);
                     }));
                 });
@@ -532,7 +554,7 @@ namespace MacLook
         {
             if (StormCentral.Installed) menu.Items.Add(WidgetWindow.Item("Open Storm Central", StormCentral.Open));
             if (!string.IsNullOrEmpty(spec.Data))
-                menu.Items.Add(WidgetWindow.Item(StormCentral.Installed ? "Use Storm Central's Location" : "Choose Another City", () => { spec.Data = ""; Widgets.DataChanged(spec, true); }));
+                menu.Items.Add(WidgetWindow.Item(StormCentral.Installed ? "Use Storm Central's Location" : "Use My Location", () => { spec.Data = ""; Widgets.DataChanged(spec, true); }));
             else menu.Items.Add(WidgetWindow.Item("Choose a City…", () => { spec.Data = "-"; Widgets.DataChanged(spec, true); }));
         }
 

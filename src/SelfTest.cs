@@ -94,6 +94,20 @@ namespace MacLook
             });
             Step(3000, start);
             Step(10000, () => { stop("glass bar, " + Widgets.Placed.Count + " widgets, nothing playing")(); });
+            // The same, plus a large Storm Central widget kept on its Radar tab: the scope's beam turns all the time.
+            Step(10, () =>
+            {
+                StormCentralService.Fake = FakeStorm("warning");
+                StormCentralWidget.AnimateInTest = true;
+                Widgets.Add("stormcentral", "l", "radar@");
+            });
+            Step(3000, start);
+            Step(10000, () => { stop("glass bar, " + Widgets.Placed.Count + " widgets with Storm Central's radar turning")(); });
+            // An app comes to the front: the beam rests until you're back on the desktop.
+            Step(10, () => Widgets.AppInFront = true);
+            Step(3000, start);
+            Step(10000, () => { stop("glass bar, " + Widgets.Placed.Count + " widgets, radar resting behind an app")(); });
+            Step(10, () => { Widgets.AppInFront = false; StormCentralWidget.AnimateInTest = false; StormCentralService.Fake = null; });
             Step(10, () => Widgets.Stop());
             Step(10, () => { Settings.MenuBarStyle = "glass"; Program.MenuBar.ApplyGlass(); });
             Step(10, () => NowPlaying.FakeForTest("Northern Lights Over the Valley", "The Glass Orchestra", "Liquid Skies", "Music", FakeArt()));
@@ -413,6 +427,32 @@ namespace MacLook
                 TypeInto(c.Window, "Hello there");
                 Click(c.Window, "Claude Code");
             });
+            // Still no Storm Central, but Windows knows where this PC is (made up here: nothing is asked of Windows).
+            Step(10, () =>
+            {
+                DeviceLocation.Fake = new StormCentral.Place { Lat = 51.51, Lon = -0.13, Name = "London, England", Gps = true, Celsius = true, Kmh = true };
+                Widgets.Add("weather", "s");
+                Widgets.Add("stormcentral", "m", "air@");
+            });
+            Step(1500, () =>
+            {
+                var wx = Widgets.Placed.Last(x => x.Kind == "weather");
+                var scw = Widgets.Placed.Last(x => x.Kind == "stormcentral");
+                var p = WeatherWidget.PlaceFor(wx);
+                report.Add("without Storm Central, with Windows location on: weather uses " + (p == null ? "NOTHING" : p.Name + " (" + (p.Celsius ? "C" : "F") + ")") +
+                           "; storm central reads: " + string.Join(" | ", All<TextBlock>(scw.Window).Select(t => t.Text).Where(t => t.Length > 0).Take(6).ToArray()));
+                if (p == null || p.Name != "London, England") errors.Add("weather widget didn't use Windows' location");
+                Shot(scw.Window, "stormcentral-windows-location");
+                // Place names from the reverse geocoder (answers written for the test, in its documented shape).
+                string n, cc;
+                DeviceLocation.Name("{\"city\":\"Paducah\",\"locality\":\"Paducah\",\"principalSubdivision\":\"Kentucky\",\"countryName\":\"United States of America\",\"countryCode\":\"US\"}", out n, out cc);
+                string a = n + " [" + cc + "]";
+                DeviceLocation.Name("{\"city\":\"\",\"locality\":\"Bergamo\",\"principalSubdivision\":\"Lombardy\",\"countryCode\":\"IT\"}", out n, out cc);
+                string b = n + " [" + cc + "]";
+                DeviceLocation.Name("{\"city\":\"\",\"locality\":\"\",\"principalSubdivision\":\"\",\"countryName\":\"\",\"countryCode\":\"\"}", out n, out cc);
+                report.Add("  place names: " + a + ", " + b + ", nothing known -> " + (n ?? "(My Location)") + "; asks " + DeviceLocation.NameUrl(37.0834, -88.6001));
+                DeviceLocation.Fake = null;
+            });
             Step(300, () => { Widgets.Stop(); AiApps.PretendMissing.Clear(); });
             Next(0);
         }
@@ -575,6 +615,11 @@ namespace MacLook
                 report.Add("  newest story: " + (story == null ? "(none)" : story[0] + " [" + story[1] + "]"));
                 report.Add("  outside the US: " + !StormCentralService.InUs(51.5, -0.13) + ", Honolulu in: " + StormCentralService.InUs(21.31, -157.86) +
                            ", tab data: \"radar@-\" -> " + StormCentralWidget.TabOf(new WidgetSpec { Data = "radar@-" }) + ", \"35.2,-97.4,F,Norman\" -> " + (StormCentralWidget.TabOf(new WidgetSpec { Data = "35.2,-97.4,F,Norman" }) == "" ? "automatic" : "?"));
+                // Typing a city while on the Radar tab: the city is stored and the tab stays.
+                var typed = new WidgetSpec { Kind = "stormcentral", Data = "radar@-" };
+                StormCentralWidget.KeepCity(typed, WeatherWidget.CityData(new StormCentral.Place { Lat = 35.2226, Lon = -97.4395, Celsius = false, Name = "Norman, Oklahoma" }));
+                report.Add("  city typed on the Radar tab: \"" + typed.Data + "\" -> tab " + StormCentralWidget.TabOf(typed));
+                if (StormCentralWidget.TabOf(typed) != "radar") errors.Add("typing a city lost the Storm Central widget's tab");
             }
             catch (Exception ex) { report.Add("storm central parsing FAILED: " + ex.GetType().Name + ": " + ex.Message); errors.Add(ex.ToString()); }
         }
@@ -607,6 +652,7 @@ namespace MacLook
         private static Forecast FakeWeather(int code, bool day, bool warning)
         {
             var f = new Forecast { Place = "Cupertino, CA", Gps = true, Temp = code >= 71 && code <= 77 ? 28 : day ? 64 : 49, Hi = 68, Lo = 47, Code = code, Day = day, Fetched = DateTime.Now };
+            f.Feels = f.Temp - 3;   // a real forecast always has it
             string[] hrs = { "Now", "8PM", "9PM", "10PM", "11PM", "12AM" };
             for (int i = 0; i < 6; i++) f.Hours.Add(new Forecast.Hour { Label = hrs[i], Code = i < 2 ? code : (i % 2 == 0 ? 2 : 3), Day = day && i < 3, Temp = f.Temp - i });
             string[] days = { "Today", "Fri", "Sat", "Sun", "Mon" };
