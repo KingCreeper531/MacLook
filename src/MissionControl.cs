@@ -143,8 +143,10 @@ namespace MacLook
                 pill.MouseLeftButtonUp += (s, e) =>
                 {
                     e.Handled = true;
-                    int delta = index - current;
-                    Dismiss(() => VirtualDesktops.Move(delta));
+                    int delta = index - current, count = desktops.Count;
+                    if (current < 0) Dismiss(() => VirtualDesktops.MoveTo(index, count));
+                    else if (delta != 0) Dismiss(() => VirtualDesktops.Move(delta));
+                    else Dismiss(null);
                 };
                 bar.Children.Add(pill);
             }
@@ -301,22 +303,29 @@ namespace MacLook
             return list;
         }
 
+        /// <summary>The desktop you're on, or -1 when Windows doesn't say (with only one desktop, always 0).</summary>
         public static int CurrentIndex(List<KeyValuePair<Guid, string>> list)
         {
-            try
+            if (list.Count <= 1) return 0;
+            // Windows 11 keeps it next to the list; Windows 10 keeps it per sign-in session.
+            var places = new List<string> { Key };
+            try { places.Add(@"Software\Microsoft\Windows\CurrentVersion\Explorer\SessionInfo\" + System.Diagnostics.Process.GetCurrentProcess().SessionId + @"\VirtualDesktops"); }
+            catch { }
+            foreach (var place in places)
             {
-                using (var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(Key))
+                try
                 {
-                    var cur = k == null ? null : k.GetValue("CurrentVirtualDesktop") as byte[];
-                    if (cur != null && cur.Length == 16)
+                    using (var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(place))
                     {
+                        var cur = k == null ? null : k.GetValue("CurrentVirtualDesktop") as byte[];
+                        if (cur == null || cur.Length != 16) continue;
                         var id = new Guid(cur);
                         for (int i = 0; i < list.Count; i++) if (list[i].Key == id) return i;
                     }
                 }
+                catch (Exception ex) { Program.Log(ex); }
             }
-            catch (Exception ex) { Program.Log(ex); }
-            return 0;
+            return -1;
         }
 
         /// <summary>Go |delta| desktops left or right with Windows' own shortcut, one step at a time.</summary>
@@ -327,6 +336,19 @@ namespace MacLook
             int steps = Math.Abs(delta);
             for (int i = 0; i < steps; i++)
                 Launcher.Later(60 + i * 180, () => Native.PressKeys(Native.VK_CTRL, Native.VK_WIN, arrow));
+        }
+
+        /// <summary>
+        /// Go to desktop |index| when we don't know which one is on screen: all the way left first (Windows
+        /// doesn't wrap around, so extra steps do nothing), then right to it.
+        /// </summary>
+        public static void MoveTo(int index, int count)
+        {
+            int step = 0;
+            for (int i = 0; i < count - 1; i++, step++)
+                Launcher.Later(60 + step * 180, () => Native.PressKeys(Native.VK_CTRL, Native.VK_WIN, Native.VK_LEFT));
+            for (int i = 0; i < index; i++, step++)
+                Launcher.Later(60 + step * 180, () => Native.PressKeys(Native.VK_CTRL, Native.VK_WIN, Native.VK_RIGHT));
         }
 
         public static void Add() { Launcher.Later(60, () => Native.PressKeys(Native.VK_CTRL, Native.VK_WIN, (byte)'D')); }

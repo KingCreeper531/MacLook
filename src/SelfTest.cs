@@ -5,6 +5,7 @@ using System.Linq;
 using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 
@@ -43,6 +44,48 @@ namespace MacLook
                 win.IsVisibleChanged += (s, e) => { if (!win.IsVisible) report.Add("  [" + win.Title + " hidden]"); };
             }
             Plan();
+            Next(0);
+        }
+
+        /// <summary>
+        /// --selftest dir --cpu: how much processor time Mac Look takes while you just sit there, with each menu bar
+        /// style, without and with a track playing (the waveform redraws). 10 seconds each, on the hidden desktop.
+        /// </summary>
+        public static void RunCpu(string folder)
+        {
+            dir = folder;
+            Directory.CreateDirectory(dir);
+            Program.LogHook = s => { if (s.Contains("Exception") || s.Contains("   at ")) errors.Add(s); };
+            keepStyle = Settings.MenuBarStyle;
+            keepAutoHide = Settings.DockAutoHide;
+            var me = System.Diagnostics.Process.GetCurrentProcess();
+            TimeSpan cpu0 = TimeSpan.Zero;
+            DateTime t0 = DateTime.UtcNow;
+            Action start = () => { me.Refresh(); cpu0 = me.TotalProcessorTime; t0 = DateTime.UtcNow; };
+            Func<string, Action> stop = label => () =>
+            {
+                me.Refresh();
+                double used = (me.TotalProcessorTime - cpu0).TotalMilliseconds, wall = (DateTime.UtcNow - t0).TotalMilliseconds;
+                report.Add(string.Format("{0,-34} {1,6:0.0}% of one core ({2:0.00}% of all {3})", label, 100 * used / wall, 100 * used / wall / Environment.ProcessorCount, Environment.ProcessorCount));
+            };
+            // Startup work (the app list, icons) runs first on its own, so it isn't counted against either style.
+            Step(4000, () => { Settings.DockAutoHide = false; Program.Dock.ShowDock(); Settings.MenuBarStyle = "transparent"; Program.MenuBar.ApplyGlass(); });
+            Step(3000, start);
+            Step(10000, stop("(startup, transparent bar)"));
+            Step(10, () => { Settings.MenuBarStyle = "glass"; Program.MenuBar.ApplyGlass(); });
+            Step(3000, start);
+            Step(10000, stop("glass bar, nothing playing"));
+            Step(10, () => { Settings.MenuBarStyle = "transparent"; Program.MenuBar.ApplyGlass(); });
+            Step(3000, start);
+            Step(10000, stop("transparent bar, nothing playing"));
+            Step(10, () => { Settings.MenuBarStyle = "glass"; Program.MenuBar.ApplyGlass(); });
+            Step(10, () => NowPlaying.FakeForTest("Northern Lights Over the Valley", "The Glass Orchestra", "Liquid Skies", "Music", FakeArt()));
+            Step(3000, start);
+            Step(10000, stop("glass bar, track playing"));
+            Step(10, () => { Settings.MenuBarStyle = "transparent"; Program.MenuBar.ApplyGlass(); });
+            Step(3000, start);
+            Step(10000, stop("transparent bar, track playing"));
+            Step(10, () => { Settings.MenuBarStyle = keepStyle; Program.MenuBar.ApplyGlass(); });
             Next(0);
         }
 
@@ -142,10 +185,30 @@ namespace MacLook
             Step(600, () => Program.Launchpad.Toggle());
             Step(4000, () => Shot(Program.Launchpad, "launchpad"));   // icons arrive a few at a time
             Step(10, () => { report.Add("  launchpad pages: " + Program.Launchpad.PageCount); Program.Launchpad.GoToPage(1); });
-            Step(2500, () => Shot(Program.Launchpad, "launchpad-page2"));
+            Step(2500, () => { LaunchpadState("after GoToPage(1)"); Shot(Program.Launchpad, "launchpad-page2"); });
+            // The handlers people use: a wheel notch and the arrow keys.
+            Step(10, () => RaiseWheel(Program.Launchpad, -120));
+            Step(1500, () => LaunchpadState("after wheel down"));
+            Step(10, () => RaiseKey(Program.Launchpad, Key.Left));
+            Step(1500, () => LaunchpadState("after Left arrow"));
+            Step(10, () => RaiseKey(Program.Launchpad, Key.PageDown));
+            Step(1500, () => LaunchpadState("after Page Down"));
+            // Every other page, opened straight on it (no slide), to see each page's own layout.
+            for (int pg = 1; pg < 4; pg++)
+            {
+                int n = pg;
+                Step(300, () => { if (Program.Launchpad.IsVisible) Program.Launchpad.Toggle(); });
+                Step(800, () => { Program.Launchpad.GoToPage(n); Program.Launchpad.Toggle(); });
+                Step(3000, () => { LaunchpadState("opened on page " + (n + 1)); Shot(Program.Launchpad, "launchpad-open-page" + (n + 1)); });
+            }
             Step(200, () => Program.Launchpad.Toggle());
             Step(700, () => Program.MissionControl.Toggle());
-            Step(900, () => Shot(Program.MissionControl, "mission-control"));
+            Step(900, () =>
+            {
+                Shot(Program.MissionControl, "mission-control");
+                var d = VirtualDesktops.List();
+                report.Add("  desktops: " + d.Count + ", current index " + VirtualDesktops.CurrentIndex(d) + " (-1 = Windows doesn't say)");
+            });
             Step(200, () => Program.MissionControl.Toggle());
 
             // Live Activity: a timer, then (fake) music, each closed and opened.
@@ -192,6 +255,32 @@ namespace MacLook
             Step(300, () => p.Open());
             Step(700, () => Shot(p, name));
             Step(100, () => p.HidePanel());
+        }
+
+        private static void LaunchpadState(string label)
+        {
+            var lp = Program.Launchpad;
+            var t = typeof(LaunchpadWindow);
+            var slide = (TranslateTransform)t.GetField("slide", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(lp);
+            int page = (int)t.GetField("page", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(lp);
+            bool sliding = (bool)t.GetField("sliding", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(lp);
+            var pw = t.GetField("pageW", BindingFlags.NonPublic | BindingFlags.Instance);
+            report.Add("  launchpad " + label + ": page " + page + ", slide.X " + slide.X.ToString("0") + (pw != null ? " (page width " + Convert.ToDouble(pw.GetValue(lp)).ToString("0") + ")" : "") + ", sliding " + sliding);
+        }
+
+        private static void RaiseWheel(Window w, int delta)
+        {
+            var e = new System.Windows.Input.MouseWheelEventArgs(System.Windows.Input.Mouse.PrimaryDevice, Environment.TickCount, delta) { RoutedEvent = UIElement.PreviewMouseWheelEvent };
+            w.RaiseEvent(e);
+            if (!e.Handled) { e.RoutedEvent = UIElement.MouseWheelEvent; w.RaiseEvent(e); }
+        }
+
+        private static void RaiseKey(Window w, System.Windows.Input.Key key)
+        {
+            var src = PresentationSource.FromVisual(w);
+            var e = new System.Windows.Input.KeyEventArgs(System.Windows.Input.Keyboard.PrimaryDevice, src, Environment.TickCount, key) { RoutedEvent = System.Windows.Input.Keyboard.PreviewKeyDownEvent };
+            w.RaiseEvent(e);
+            if (!e.Handled) { e.RoutedEvent = System.Windows.Input.Keyboard.KeyDownEvent; w.RaiseEvent(e); }
         }
 
         private static void OpenActivity()
@@ -243,22 +332,30 @@ namespace MacLook
             string file = (++shotNo).ToString("00") + "-" + name + ".png";
             if (w == null || !w.IsVisible) { report.Add(file + ": NOT VISIBLE"); return; }
             if (w.ActualWidth < 1 || w.ActualHeight < 1) { report.Add(file + ": empty window"); return; }
+            // A window Windows never draws (non-transparent ones on the hidden desktop) also never gets its layout
+            // refreshed, so moves made with a RenderTransform wouldn't show in the picture: refresh it first.
+            w.UpdateLayout();
             var src = PresentationSource.FromVisual(w);
             double s = src == null ? 1 : src.CompositionTarget.TransformToDevice.M11;
             int pw = (int)Math.Ceiling(w.ActualWidth * s), ph = (int)Math.Ceiling(w.ActualHeight * s);
             double k = Math.Min(1, Math.Min(4000.0 / pw, 3000.0 / ph));
             int ow = (int)(pw * k), oh = (int)(ph * k);
             var dv = new DrawingVisual();
+            bool direct = k >= 1;   // full size: draw the window itself (a VisualBrush can show stale moves)
             using (var dc = dv.RenderOpen())
             {
                 // The made-up background where the window sits, then the whole window (margins and all) on top.
                 var bg = ScreenCapture.CaptureRegion((int)Math.Round(w.Left * s), (int)Math.Round(w.Top * s), pw, ph);
-                if (bg != null) dc.DrawImage(BitmapSource.Create(bg.W, bg.H, 96, 96, PixelFormats.Bgr32, null, bg.D, bg.W * 4), new Rect(0, 0, ow, oh));
-                var vb = new VisualBrush(w) { Stretch = Stretch.Fill, ViewboxUnits = BrushMappingMode.Absolute, Viewbox = new Rect(0, 0, w.ActualWidth, w.ActualHeight) };
-                dc.DrawRectangle(vb, null, new Rect(0, 0, ow, oh));
+                if (bg != null) dc.DrawImage(BitmapSource.Create(bg.W, bg.H, 96, 96, PixelFormats.Bgr32, null, bg.D, bg.W * 4), new Rect(0, 0, ow / s, oh / s));
+                if (!direct)
+                {
+                    var vb = new VisualBrush(w) { Stretch = Stretch.Fill, ViewboxUnits = BrushMappingMode.Absolute, Viewbox = new Rect(0, 0, w.ActualWidth, w.ActualHeight) };
+                    dc.DrawRectangle(vb, null, new Rect(0, 0, ow / s, oh / s));
+                }
             }
-            var rtb = new RenderTargetBitmap(ow, oh, 96, 96, PixelFormats.Pbgra32);
+            var rtb = new RenderTargetBitmap(ow, oh, 96 * s, 96 * s, PixelFormats.Pbgra32);
             rtb.Render(dv);
+            if (direct) rtb.Render(w);
             var enc = new PngBitmapEncoder();
             enc.Frames.Add(BitmapFrame.Create(rtb));
             using (var fs = File.Create(Path.Combine(dir, file))) enc.Save(fs);
