@@ -45,7 +45,8 @@ namespace MacLook
         private static QuickLookWindow window;
         private static volatile bool open;              // set on the UI thread, read by the keyboard hook's thread
         private static IntPtr shownFor, shownTab;       // the Explorer window (and tab) it's showing a file from
-        private static bool spaceTaken;                 // hook thread only: the press now held down was Quick Look's
+        private static bool spaceTaken, spaceHeld;      // hook thread only: Space is down, and that press was Quick Look's
+        private static uint spaceTime;
 
         public static bool IsOpen { get { return open; } }
         internal static QuickLookWindow Window { get { return window; } }
@@ -56,31 +57,43 @@ namespace MacLook
         /// Called from the keyboard hook's own thread (WinKey) for every real key press; true swallows it.
         /// Never touches WPF here: anything visible is queued to the UI thread.
         /// </summary>
-        internal static bool Key(uint vk, bool down, Dispatcher ui)
+        internal static bool Key(uint vk, bool down, bool up, uint time, Dispatcher ui)
         {
+            if (vk == VK_SPACE && up) { spaceHeld = false; return false; }
             if (!down || !Settings.QuickLook) return false;
-            if (vk == VK_SPACE && Down(VK_SPACE)) return spaceTaken;   // held down (auto-repeat): stays one press
+            if (vk == VK_SPACE)
+            {
+                // Held down: Windows repeats the press every few dozen ms; it stays one press. (A swallowed press never
+                // reaches the key state, so this is tracked here; a lost release only counts for a second.)
+                bool repeat = spaceHeld && unchecked(time - spaceTime) < 1000;
+                spaceHeld = true; spaceTime = time;
+                if (repeat) return spaceTaken;
+                spaceTaken = false;
+            }
             bool ours = open && shownFor != IntPtr.Zero && GetForegroundWindow() == shownFor;
             if (open && !ours)
             {
                 // You've moved on to something else: it just goes away, and the key does what it normally does.
                 if (vk == VK_SPACE || vk == VK_ESCAPE) ui.BeginInvoke((Action)Close);
-                spaceTaken = false;
                 return false;
             }
             bool mods = Down(VK_CONTROL) || Down(VK_MENU) || Down(VK_LWIN) || Down(VK_RWIN) || Down(VK_SHIFT);
-            if (vk == VK_SPACE)
+            if (vk == VK_SPACE || vk == VK_ESCAPE)
             {
-                spaceTaken = false;
-                if (mods) return false;
-                if (ours) { ui.BeginInvoke((Action)Close); return spaceTaken = true; }
+                if (mods && vk == VK_SPACE) return false;
                 IntPtr fg, tab;
-                if (!ExplorerListFocused(out fg, out tab)) return false;
+                bool list = ExplorerListFocused(out fg, out tab);
+                if (ours)
+                {
+                    ui.BeginInvoke((Action)Close);
+                    // Renaming, or typing in the search or address box: it closes, and the key still types.
+                    return spaceTaken = list;
+                }
+                if (vk == VK_ESCAPE || !list) return false;
                 ui.BeginInvoke((Action)(() => Toggle(fg, tab)));
                 return spaceTaken = true;
             }
             if (!ours) return false;
-            if (vk == VK_ESCAPE) { ui.BeginInvoke((Action)Close); return true; }
             if (vk >= 0x21 && vk <= 0x28)   // PgUp/PgDn/End/Home/arrows move Explorer's selection: the preview follows
             {
                 IntPtr fg = shownFor, tab = shownTab;

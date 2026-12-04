@@ -833,6 +833,29 @@ namespace MacLook
             Step(400, () => { var empty = Path.Combine(files, "Empty"); Directory.CreateDirectory(empty); stack.ShowFor(empty, "Empty", dockIcon()); });
             Step(900, () => { Shot(stack, "stack-empty"); stack.HidePanel(); });
 
+            // A real Dock click on its folder (Downloads): the stack stands on that icon. Only positions are written down.
+            Step(10, () =>
+            {
+                var it = Program.Dock.FolderItem();
+                if (it == null) { report.Add("dock folder stack: no folder in the Dock"); return; }
+                stack = Program.Dock.OpenStack(it);
+            });
+            Step(1200, () =>
+            {
+                var it = Program.Dock.FolderItem();
+                if (it == null || stack == null || !stack.IsVisible) { if (it != null) errors.Add("dock folder click opened no stack"); return; }
+                var src = PresentationSource.FromVisual(it.Img);
+                double sc = src == null ? 1 : src.CompositionTarget.TransformToDevice.M11;
+                var p0 = it.Img.PointToScreen(new Point(0, 0));
+                double cx = p0.X / sc + it.Img.ActualWidth / 2, top = p0.Y / sc;
+                bool over = cx > stack.Left && cx < stack.Left + stack.ActualWidth, above = stack.Top + stack.ActualHeight <= top + 40;
+                report.Add("dock folder stack (" + it.Name + ", " + (stack.IsFan ? "fan" : "grid") + "): icon centre " + cx.ToString("0") + ", stack " +
+                           stack.Left.ToString("0") + ".." + (stack.Left + stack.ActualWidth).ToString("0") + ", bottom " + (stack.Top + stack.ActualHeight).ToString("0") +
+                           " vs icon top " + top.ToString("0") + (over && above ? " - on the icon" : " - OFF THE ICON"));
+                if (!(over && above)) errors.Add("dock folder stack not standing on its icon");
+                stack.HidePanel();
+            });
+
             // Quick Look on each kind of file.
             var looks = new[]
             {
@@ -855,15 +878,16 @@ namespace MacLook
             Step(10, () =>
             {
                 var ui = Application.Current.Dispatcher;
-                bool taken = QuickLook.Key(0x20, true, ui);
+                bool taken = QuickLook.Key(0x20, true, false, (uint)Environment.TickCount, ui);
                 report.Add("quick look, Space outside Explorer while open: " + (taken ? "TAKEN" : "passed on"));
                 if (taken) errors.Add("quick look took a Space outside File Explorer");
             });
             Step(400, () =>
             {
+                QuickLook.Key(0x20, false, true, (uint)Environment.TickCount, Application.Current.Dispatcher);   // Space let go
                 report.Add("  and it closed: " + !QuickLook.IsOpen);
                 if (QuickLook.IsOpen) errors.Add("quick look stayed open after Space elsewhere");
-                bool taken = QuickLook.Key(0x20, true, Application.Current.Dispatcher);
+                bool taken = QuickLook.Key(0x20, true, false, (uint)Environment.TickCount, Application.Current.Dispatcher);
                 report.Add("quick look, Space outside Explorer while closed: " + (taken ? "TAKEN" : "passed on"));
                 if (taken) errors.Add("quick look took a Space outside File Explorer");
                 QuickLook.Show(Path.Combine(few, "notes.txt"));

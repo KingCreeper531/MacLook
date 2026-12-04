@@ -198,7 +198,7 @@ namespace MacLook
                     {
                         int msg = wParam.ToInt32();
                         bool down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN, up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
-                        if (SwitcherKey(k, down, up) || WindowsKey(k, down, up) || QuickLook.Key(k.vkCode, down, ui)) return new IntPtr(1);
+                        if (SwitcherKey(k, down, up) || WindowsKey(k, down, up) || QuickLook.Key(k.vkCode, down, up, k.time, ui)) return new IntPtr(1);
                     }
                 }
             }
