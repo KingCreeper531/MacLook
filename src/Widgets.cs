@@ -96,6 +96,7 @@ namespace MacLook
         static Widgets()
         {
             Kinds.Add(new WeatherWidget());
+            Kinds.Add(new StormCentralWidget());
             Kinds.Add(new ClaudeWidget());
             Kinds.Add(new AiWidget());
             Kinds.Add(new OllamaWidget());

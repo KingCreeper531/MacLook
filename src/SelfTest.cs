@@ -130,6 +130,7 @@ namespace MacLook
             report.Add("Storm Central installed: " + StormCentral.Installed + ", location found: " + (sc != null) + (sc != null ? " (" + (sc.Gps ? "GPS" : "picked") + ", " + (sc.Celsius ? "C" : "F") + ")" : ""));
             report.Add("Claude app installed: " + ClaudeWidget.Installed + ", Ollama installed: " + OllamaWidget.Installed);
             Forecast parsed = ParseSavedWeather();
+            ParseSavedStormCentral();
             LocalAiAdvice();
             SpotlightJunk();
             {
@@ -146,6 +147,7 @@ namespace MacLook
             report.Add("monitors: " + string.Join("; ", Monitors.Read().Select(m => m.Key + " = " + (m.Value.Name ?? "(no name)") + ", " + (Monitors.HzText(m.Value.Hz) ?? "?")).ToArray()) +
                        "; laptop panel reads as \"" + Monitors.Tidy("", 11) + "\", generic monitor as " + (Monitors.Tidy("Generic PnP Monitor", 10) ?? "(Display n)"));
             WeatherService.Fake = FakeWeather(2, true, false);
+            StormCentralService.Fake = FakeStorm("warning");
             Step(2500, () => { Settings.WidgetsSeeded = false; Widgets.Start(); });
             Step(1500, () =>
             {
@@ -160,7 +162,7 @@ namespace MacLook
                            (LiveGlass.Unsupported ? " (this Windows can't, so they use the wallpaper picture)" : ""));
             });
             // Every other kind and size.
-            var more = new[] { "weather s", "weather l", "claude s", "ai m", "ollama m", "ollama l", "clock m", "calendar m", "calendar l" };
+            var more = new[] { "weather s", "weather l", "stormcentral s", "stormcentral m", "stormcentral l", "claude s", "ai m", "ollama m", "ollama l", "clock m", "calendar m", "calendar l" };
             foreach (var m in more)
             {
                 var p = m.Split(' ');
@@ -246,6 +248,19 @@ namespace MacLook
             }
             Step(10, () => { WeatherService.Fake = FakeWeather(2, true, false); });
 
+            // Storm Central: storms on their way with no warning yet, all calm, and a place outside the US.
+            foreach (var sv in new[] { "storms", "calm", "abroad", "warning" })
+            {
+                var v = sv;
+                Step(10, () => { StormCentralService.Fake = FakeStorm(v); });
+                Step(1300, () =>
+                {
+                    foreach (var w in Widgets.Placed.Where(x => x.Kind == "stormcentral")) Shot(w.Window, "stormcentral-" + v + "-" + w.Size);
+                    var m = Widgets.Placed.First(x => x.Kind == "stormcentral" && x.Size == "m");
+                    report.Add("  storm central (" + v + ") medium reads: " + string.Join(" | ", All<TextBlock>(m.Window).Select(t => t.Text).Where(t => t.Length > 0).ToArray()));
+                });
+            }
+
             // What the buttons do (logged, not opened).
             Step(500, () =>
             {
@@ -267,6 +282,7 @@ namespace MacLook
                 Click(claude.Window, "Claude Code");
                 Click(Widgets.Placed.First(x => x.Kind == "app").Window, null);
                 Click(Widgets.Placed.First(x => x.Kind == "weather").Window, null);
+                Click(Widgets.Placed.First(x => x.Kind == "stormcentral").Window, null);
             });
             Step(900, () =>
             {
@@ -500,6 +516,61 @@ namespace MacLook
                 report.Add(string.Format("  {0,-36} -> {1,-11} {2} {3}", (string)smp[0], a.Tag, a.OnGpu ? "GPU" : "CPU", a.Warning != null ? "[" + a.Warning + "]" : ""));
                 report.Add("      " + a.Why);
             }
+        }
+
+        /// <summary>
+        /// Storm Central's parsers on saved answers (tests\stormcentral, and the NWS warnings saved for Weather): the
+        /// warnings in order, today's risk at places inside, outside and in a hole of the outlook, the storms heading
+        /// in, the newest story, and the radar cut to size. Nothing is sent.
+        /// </summary>
+        private static void ParseSavedStormCentral()
+        {
+            string fx = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "tests", "stormcentral");
+            string wx = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "tests", "weather");
+            if (!Directory.Exists(fx)) { report.Add("storm central samples not found (" + fx + "), parsing not checked"); return; }
+            try
+            {
+                var alerts = StormCentralService.ParseAlerts(File.ReadAllText(Path.Combine(wx, "alerts-with-warnings.json")));
+                report.Add("storm central, saved answers: warnings in order [" + string.Join(", ", alerts.Select(a => a.Event + " (" + a.Severity + ")").ToArray()) + "]");
+                var outlook = StormCentralService.ParseOutlook(File.ReadAllText(Path.Combine(fx, "spc-day1.geojson")));
+                var spots = new[] { new object[] { "Norman", 35.22, -97.44 }, new object[] { "Moore (a hole in the Slight)", 35.33, -97.49 }, new object[] { "Kansas City", 39.10, -94.58 },
+                                    new object[] { "Dallas", 32.78, -96.80 }, new object[] { "Miami", 25.76, -80.19 }, new object[] { "Seattle", 47.61, -122.33 } };
+                report.Add("  today's risk: " + string.Join(", ", spots.Select(x => (string)x[0] + " " + (StormCentralService.RiskAt(outlook, (double)x[1], (double)x[2]) ?? "none")).ToArray()) +
+                           "  (expected Norman SLGT, Moore MRGL, Kansas City TSTM, Dallas TSTM, Miami TSTM, Seattle none)");
+                var at = new DateTime(2025, 5, 16, 21, 40, 0, DateTimeKind.Utc);
+                var storms = StormCentralService.ParseStorms(File.ReadAllText(Path.Combine(fx, "storm-eta.json")));
+                report.Add("  storms heading in: " + string.Join("; ", storms.Select(x => StormCentralWidget.StormText(x) + " in " + StormCentralWidget.Minutes(x.Minutes(at)) + " (level " + x.Level + ")").ToArray()));
+                var story = StormCentralService.ParseStory(File.ReadAllText(Path.Combine(fx, "stories.json")), new DateTime(2026, 12, 4, 12, 0, 0, DateTimeKind.Utc));
+                report.Add("  newest story: " + (story == null ? "(none)" : story[0] + " [" + story[1] + "]"));
+                var radar = StormCentralService.DecodeRadar(File.ReadAllBytes(Path.Combine(fx, "radar-sample.png")));
+                report.Add("  radar sample cut to " + radar.PixelWidth + "×" + radar.PixelHeight + " (expected 255×255); medium widget would ask for " +
+                           StormCentralService.RadarUrl(35.22, -97.44, StormCentralService.RadarPixels("m").Width, StormCentralService.RadarPixels("m").Height));
+                report.Add("  outside the US: " + !StormCentralService.InUs(51.5, -0.13) + ", Honolulu in: " + StormCentralService.InUs(21.31, -157.86) + ", risk names: " + string.Join(", ", StormCentralService.RiskOrder.Select(StormCentralWidget.RiskName).ToArray()));
+            }
+            catch (Exception ex) { report.Add("storm central parsing FAILED: " + ex.GetType().Name + ": " + ex.Message); errors.Add(ex.ToString()); }
+        }
+
+        /// <summary>Made-up Storm Central conditions: "warning", "storms" (on their way, no warning yet), "calm" or "abroad".</summary>
+        private static StormStatus FakeStorm(string kind)
+        {
+            var s = new StormStatus { Place = "La Center, KY", Gps = true, Us = kind != "abroad", Lat = 37.07, Lon = -88.98, Fetched = DateTime.Now, RadarTime = DateTime.Now };
+            if (kind == "abroad") { s.Place = "London, England"; s.Lat = 51.5; s.Lon = -0.13; s.Gps = false; }
+            string png = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "tests", "stormcentral", "radar-sample.png");
+            if (s.Us && File.Exists(png)) { try { s.Radar = StormCentralService.DecodeRadar(File.ReadAllBytes(png)); } catch (Exception ex) { errors.Add(ex.ToString()); } }
+            if (kind == "warning")
+            {
+                s.Alerts.Add(new StormStatus.Alert { Event = "Tornado Warning", Severity = "Extreme", Ends = DateTime.UtcNow.AddMinutes(35), Rank = StormCentralService.RankOf("Tornado Warning", "Extreme") });
+                s.Alerts.Add(new StormStatus.Alert { Event = "Tornado Watch", Severity = "Severe", Ends = DateTime.UtcNow.AddHours(5), Rank = StormCentralService.RankOf("Tornado Watch", "Severe") });
+            }
+            if (kind == "warning" || kind == "storms")
+            {
+                s.Storms.Add(new StormStatus.Storm { ArrivesUtc = DateTime.UtcNow.AddMinutes(18), Level = 2, HailIn = 1.75, DistanceKm = 24, HeadingDeg = 95, SpeedKt = 38 });
+                s.Storms.Add(new StormStatus.Storm { ArrivesUtc = DateTime.UtcNow.AddMinutes(41), Level = 4, Tvs = true, DistanceKm = 51, HeadingDeg = 70, SpeedKt = 45 });
+                s.Risk = "ENH";
+            }
+            s.StoryTitle = "Two large Oregon and Colorado wildfires are nearly fully contained";
+            s.StoryId = "2026-12-03-two-large-oregon-and-colorado-wildfires-are-nearly-fully-contained";
+            return s;
         }
 
         private static Forecast FakeWeather(int code, bool day, bool warning)

@@ -1,0 +1,166 @@
+{
+ "type": "FeatureCollection",
+ "features": [
+  {
+   "type": "Feature",
+   "properties": {
+    "DN": 2,
+    "LABEL": "TSTM",
+    "LABEL2": "General Thunderstorms Risk",
+    "stroke": "#55BB55",
+    "fill": "#C1E9C1"
+   },
+   "geometry": {
+    "type": "MultiPolygon",
+    "coordinates": [
+     [
+      [
+       [
+        -104,
+        28
+       ],
+       [
+        -88,
+        28
+       ],
+       [
+        -88,
+        42
+       ],
+       [
+        -104,
+        42
+       ],
+       [
+        -104,
+        28
+       ]
+      ]
+     ],
+     [
+      [
+       [
+        -82,
+        25
+       ],
+       [
+        -79,
+        25
+       ],
+       [
+        -79,
+        28
+       ],
+       [
+        -82,
+        28
+       ],
+       [
+        -82,
+        25
+       ]
+      ]
+     ]
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "DN": 3,
+    "LABEL": "MRGL",
+    "LABEL2": "Marginal Risk",
+    "stroke": "#005500",
+    "fill": "#66A366"
+   },
+   "geometry": {
+    "type": "MultiPolygon",
+    "coordinates": [
+     [
+      [
+       [
+        -100,
+        33
+       ],
+       [
+        -94,
+        33
+       ],
+       [
+        -94,
+        37.5
+       ],
+       [
+        -100,
+        37.5
+       ],
+       [
+        -100,
+        33
+       ]
+      ]
+     ]
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "DN": 4,
+    "LABEL": "SLGT",
+    "LABEL2": "Slight Risk",
+    "stroke": "#DDAA00",
+    "fill": "#FFE066"
+   },
+   "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+     [
+      [
+       -98.2,
+       34.6
+      ],
+      [
+       -96.6,
+       34.6
+      ],
+      [
+       -96.6,
+       35.8
+      ],
+      [
+       -98.2,
+       35.8
+      ],
+      [
+       -98.2,
+       34.6
+      ]
+     ],
+     [
+      [
+       -97.53,
+       35.3
+      ],
+      [
+       -97.45,
+       35.3
+      ],
+      [
+       -97.45,
+       35.37
+      ],
+      [
+       -97.53,
+       35.37
+      ],
+      [
+       -97.53,
+       35.3
+      ]
+     ]
+    ]
+   }
+  }
+ ]
+}

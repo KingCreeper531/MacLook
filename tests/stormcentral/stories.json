@@ -1,0 +1,37 @@
+{
+ "updated": "2026-12-03T21:37:23.744Z",
+ "stories": [
+  {
+   "id": "2026-12-03-older-story",
+   "headline": "An older story",
+   "dek": "",
+   "topic": "other",
+   "region": "",
+   "importance": 1,
+   "paragraphs": [
+    "x"
+   ],
+   "published": "2026-12-02T11:00:00.000Z",
+   "sourceLinks": []
+  },
+  {
+   "id": "2026-12-03-two-large-oregon-and-colorado-wildfires-are-nearly-fully-contained",
+   "headline": "Two large Oregon and Colorado wildfires are nearly fully contained",
+   "dek": "",
+   "topic": "fire",
+   "region": "Oregon and Colorado",
+   "importance": 2,
+   "paragraphs": [
+    "x"
+   ],
+   "published": "2026-12-03T21:37:23.744Z",
+   "sourceLinks": []
+  },
+  {
+   "id": "bad id with spaces",
+   "headline": "Never shown",
+   "published": "2026-12-03T23:00:00.000Z",
+   "paragraphs": []
+  }
+ ]
+}
