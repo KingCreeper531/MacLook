@@ -169,6 +169,7 @@ namespace MacLook
                         Try(WindowButtons.Start);
                         if (Array.IndexOf(args, "--stage") >= 0) SelfTest.RunStage(selftest, args[wa + 1]);
                         else if (Array.IndexOf(args, "--tiling") >= 0) SelfTest.RunTiling(selftest, args[wa + 1]);
+                        else if (Array.IndexOf(args, "--buttons") >= 0) SelfTest.RunButtons(selftest, args[wa + 1]);
                         else SelfTest.RunWindows(selftest, args[wa + 1], 10);
                     }
                     else if (Array.IndexOf(args, "--cpu") >= 0) SelfTest.RunCpu(selftest);

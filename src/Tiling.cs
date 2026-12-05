@@ -109,7 +109,8 @@ namespace MacLook
         {
             if (ui == null) ui = System.Windows.Threading.Dispatcher.CurrentDispatcher;
             if (Settings.TilingPreview) ApplySnapOff(); else RestoreSnap();
-            bool want = Settings.TilingPreview || Settings.WindowSpring;
+            // Always watching drags: even with tiling and the spring off, a window let go under the menu bar comes back down.
+            bool want = true;
             if (want && hook == IntPtr.Zero)
             {
                 proc = OnEvent;
@@ -299,7 +300,40 @@ namespace MacLook
             }
             if (preview != null) preview.Vanish();
             if (cancelled || !alive) return;
+            if (d.IsMove && KeepBelowMenuBar(h)) return;   // pulled up under the menu bar: back down, no spring
             if (Settings.WindowSpring && d.IsMove && !Native.IsZoomed(h) && !Native.IsIconic(h)) StartSpring(d);
+        }
+
+        /// <summary>
+        /// Like macOS: a window's title bar never stays under the menu bar (or above the top of its screen), where it
+        /// couldn't be grabbed again. A window let go there slides down to sit just below it. True if it was moved.
+        /// </summary>
+        internal static bool KeepBelowMenuBar(IntPtr h)
+        {
+            if (!Native.IsWindow(h) || Native.IsZoomed(h) || Native.IsIconic(h)) return false;
+            // Real pixels where possible, so screens at different scales line up (like TileTo).
+            IntPtr old = DpiSpace.Enter();
+            try
+            {
+                Native.RECT wr, fr;
+                if (old != IntPtr.Zero)
+                {
+                    if (!Native.GetWindowRect(h, out wr)) return false;
+                    fr = Native.FrameRect(h);
+                    if (!DpiSpace.SaneInsets(wr, fr)) fr = wr;
+                }
+                else if (!DpiSpace.VisibleFrame(h, out wr, out fr)) return false;
+                Native.RECT b, wa;
+                if (!DpiSpace.Monitor(DpiSpace.MonitorFromRect(ref fr, 2 /* nearest */), out b, out wa)) return false;
+                // Only a window whose top is above this screen's work area, but that is still on this screen.
+                if (fr.Top >= wa.Top || fr.Bottom <= wa.Top || fr.Right <= wa.Left || fr.Left >= wa.Right) return false;
+                // Partly up on a screen above this one: it's on its way across, not stuck.
+                if (fr.Top < b.Top && DpiSpace.MonitorFromPoint(new Native.POINT { X = (fr.Left + fr.Right) / 2, Y = b.Top - 2 }, 0 /* none */) != IntPtr.Zero) return false;
+                int dy = wa.Top - fr.Top;
+                Native.SetWindowPos(h, IntPtr.Zero, wr.Left, wr.Top + dy, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS);
+                return true;
+            }
+            finally { DpiSpace.Leave(old); }
         }
 
         // ------------------------------------------------------------------ per-frame loop (drag + spring)

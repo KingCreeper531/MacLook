@@ -373,6 +373,8 @@ namespace MacLook
             {
                 IntPtr fg = Native.GetForegroundWindow();
                 if (fg == IntPtr.Zero || WindowTracker.IsOwn(fg) || WindowTracker.IsShellWindow(fg)) return false;
+                // A maximized window with a title bar is just a big window, not a game or video.
+                if (Native.IsZoomed(fg) && (Native.GetWindowLongPtr(fg, -16).ToInt64() & 0xC00000) == 0xC00000) return false;
                 Native.RECT r;
                 if (!Native.GetWindowRect(fg, out r)) return false;
                 var mi = new MONITORINFO { cbSize = Marshal.SizeOf(typeof(MONITORINFO)) };

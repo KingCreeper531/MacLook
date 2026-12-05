@@ -17,6 +17,10 @@ namespace MacLook
     {
         public static readonly uint CallbackMessage = Native.RegisterWindowMessage("MacLookAppBarMessage");
         private static readonly HashSet<IntPtr> registered = new HashSet<IntPtr>();
+        // Where each bar was last placed. The shell tells every bar when any bar is placed, and each one answers by
+        // placing itself again: placing a bar exactly where it already is would start that over, round and round,
+        // and every round makes maximized windows re-layout (flicker). So a bar that hasn't moved isn't placed again.
+        private static readonly Dictionary<IntPtr, Native.RECT> placed = new Dictionary<IntPtr, Native.RECT>();
 
         private static Native.APPBARDATA Data(IntPtr hwnd)
         {
@@ -46,7 +50,10 @@ namespace MacLook
             Native.SHAppBarMessage(Native.ABM_QUERYPOS, ref d);
             if (edge == Native.ABE_TOP) d.rc.Bottom = d.rc.Top + thicknessPx;
             else d.rc.Top = d.rc.Bottom - thicknessPx;
+            Native.RECT was;
+            if (placed.TryGetValue(hwnd, out was) && was.Left == d.rc.Left && was.Top == d.rc.Top && was.Right == d.rc.Right && was.Bottom == d.rc.Bottom) return;
             Native.SHAppBarMessage(Native.ABM_SETPOS, ref d);
+            placed[hwnd] = d.rc;
         }
 
         public static void Remove(IntPtr hwnd)
@@ -55,9 +62,10 @@ namespace MacLook
             var d = Data(hwnd);
             Native.SHAppBarMessage(Native.ABM_REMOVE, ref d);
             registered.Remove(hwnd);
+            placed.Remove(hwnd);
         }
 
-        public static void Forget() { registered.Clear(); }
+        public static void Forget() { registered.Clear(); placed.Clear(); }
 
         public static void RemoveAll()
         {

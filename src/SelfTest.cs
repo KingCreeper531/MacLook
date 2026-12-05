@@ -1383,6 +1383,266 @@ namespace MacLook
             t.Start();
         }
 
+        // ------------------------------------------------------------------ Mac buttons (--windows <TestWin.exe> --buttons)
+        /// <summary>
+        /// The Mac buttons up close in every state and at every screen scale, then on a test window that is
+        /// maximized, restored, tiled to fill, pulled up under the top of the screen, and made borderless fullscreen.
+        /// </summary>
+        public static void RunButtons(string folder, string testExe)
+        {
+            dir = folder;
+            Directory.CreateDirectory(dir);
+            Program.LogHook = s => { lock (report) { if (s.Contains("Exception") || s.Contains("   at ")) errors.Add(s); else report.Add("  log: " + s); } };
+            var ui = Application.Current.Dispatcher;
+            ui.Invoke(new Action(ButtonSheet));
+            var t = new System.Threading.Thread(() =>
+            {
+                var procs = new List<System.Diagnostics.Process>();
+                try
+                {
+                    System.Threading.Thread.Sleep(1500);
+                    uint me = (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
+                    var p = System.Diagnostics.Process.Start(testExe, "1");
+                    procs.Add(p);
+                    IntPtr w = IntPtr.Zero;
+                    var clock = System.Diagnostics.Stopwatch.StartNew();
+                    while (w == IntPtr.Zero && clock.ElapsedMilliseconds < 8000) { w = FindTestWindow((uint)p.Id); System.Threading.Thread.Sleep(5); }
+                    if (w == IntPtr.Zero) { lock (report) report.Add("buttons: test window never appeared"); return; }
+                    System.Threading.Thread.Sleep(2500);
+                    lock (report) report.Add("open: " + Coverage(me, w));
+
+                    // The real overlay on the real window, in each state.
+                    var states = new object[][] {
+                        new object[] { "active", true, false, -1 }, new object[] { "inactive", false, false, -1 },
+                        new object[] { "hover", true, true, -1 }, new object[] { "hover-inactive", false, true, -1 },
+                        new object[] { "press-close", true, true, 0 }, new object[] { "press-minimize", true, true, 1 }, new object[] { "press-zoom", true, true, 2 } };
+                    foreach (var st in states) ShootOverlay(ui, w, "overlay-" + (string)st[0], (bool)st[1], (bool)st[2], (int)st[3]);
+                    // Gray buttons (the setting on) on a light and on a dark app title bar.
+                    bool grayWas = Settings.GrayInactiveButtons;
+                    Settings.GrayInactiveButtons = true;
+                    foreach (var bc in new[] { Color.FromRgb(0xF3, 0xF3, 0xF3), Color.FromRgb(0x20, 0x20, 0x20) })
+                    {
+                        ui.Invoke(new Action(() => { var o = OverlayOf(w); if (o != null) Field<Border>(o, "patch").Background = new SolidColorBrush(bc); }));
+                        ShootOverlay(ui, w, "overlay-gray-on-" + (MacButtons.IsDark(bc) ? "dark" : "light"), false, false, -1);
+                    }
+                    Settings.GrayInactiveButtons = grayWas;
+
+                    var wa = System.Windows.Forms.Screen.PrimaryScreen.WorkingArea;
+                    var before = Native.FrameRect(w);
+                    Watch(me, w, "maximize (green)", () => ui.Invoke(new Action(() => OverlayOf(w).Press(2))));
+                    ShootOverlay(ui, w, "overlay-maximized-hover", true, true, -1);
+                    bool menuFs = (bool)ui.Invoke(new Func<bool>(() => MenuBarWindow.IsFullscreen(w)));
+                    lock (report) report.Add("  maximized window counts as fullscreen (hides menu bar, Dock, buttons): " + menuFs + (menuFs ? "  <-- WRONG" : ""));
+                    Native.RECT mr; Native.GetWindowRect(w, out mr);
+                    var sb = System.Windows.Forms.Screen.PrimaryScreen.Bounds;
+                    bool oldRule = mr.Left <= sb.Left && mr.Top <= sb.Top && mr.Right >= sb.Right && mr.Bottom >= sb.Bottom;
+                    lock (report) report.Add("  (the old check, frame covers the screen, said: " + oldRule + "; work area " + wa + ")");
+                    Watch(me, w, "restore (green)", () => ui.Invoke(new Action(() => OverlayOf(w).Press(2))));
+                    var after = Native.FrameRect(w);
+                    lock (report) report.Add("  back where it was: " + (Same(before, after) ? "yes" : "NO, " + Show(before) + " -> " + Show(after)));
+                    ShootOverlay(ui, w, "overlay-restored-hover", true, true, -1);
+
+                    // Tiled to fill (what dragging to the top edge does).
+                    var tiling = typeof(Tiling);
+                    var targetType = tiling.GetNestedType("Target", BindingFlags.NonPublic);
+                    var zone = Enum.Parse(tiling.GetNestedType("Zone", BindingFlags.NonPublic), "Fill");
+                    var work = new Rect(wa.Left, wa.Top, wa.Width, wa.Height);
+                    var tile = (Rect)tiling.GetMethod("TileRect", BindingFlags.NonPublic | BindingFlags.Static).Invoke(null, new object[] { zone, work, 1.0 });
+                    object target = Activator.CreateInstance(targetType, true);
+                    targetType.GetField("Z").SetValue(target, zone);
+                    targetType.GetField("Tile").SetValue(target, tile);
+                    targetType.GetField("Work").SetValue(target, work);
+                    targetType.GetField("Physical").SetValue(target, false);
+                    var tileTo = tiling.GetMethod("TileTo", BindingFlags.NonPublic | BindingFlags.Static);
+                    Watch(me, w, "fill (dragged to the top)", () => ui.Invoke(new Action(() => tileTo.Invoke(null, new object[] { w, target, 0 }))));
+
+                    // Let go with the title bar above the top of the work area (under the menu bar).
+                    Native.RECT wr; Native.GetWindowRect(w, out wr);
+                    var fr0 = Native.FrameRect(w);
+                    Native.SetWindowPos(w, IntPtr.Zero, wr.Left, wr.Top - (fr0.Top - wa.Top) - 20, 0, 0, 1 | 4 | 0x10);
+                    System.Threading.Thread.Sleep(300);
+                    var up = Native.FrameRect(w);
+                    Watch(me, w, "let go under the menu bar", () => ui.Invoke(new Action(() => Tiling.KeepBelowMenuBar(w))));
+                    var down = Native.FrameRect(w);
+                    lock (report) report.Add("  title bar top " + up.Top + " -> " + down.Top + " (work area top " + wa.Top + ")" + (down.Top >= wa.Top ? " ok" : "  <-- STILL UNDER"));
+
+                    // A borderless window covering the screen (a game or video) still counts as fullscreen.
+                    var p2 = System.Diagnostics.Process.Start(testExe, "2 borderless");
+                    procs.Add(p2);
+                    IntPtr w2 = IntPtr.Zero;
+                    clock.Restart();
+                    while (w2 == IntPtr.Zero && clock.ElapsedMilliseconds < 8000) { w2 = FindTestWindow((uint)p2.Id); System.Threading.Thread.Sleep(5); }
+                    System.Threading.Thread.Sleep(1200);
+                    bool gameFs = w2 != IntPtr.Zero && (bool)ui.Invoke(new Func<bool>(() => MenuBarWindow.IsFullscreen(w2)));
+                    lock (report) report.Add("borderless fullscreen window counts as fullscreen: " + gameFs + (gameFs ? "" : "  <-- WRONG"));
+                    foreach (var h in new[] { w, w2 }) if (h != IntPtr.Zero) Native.PostMessage(h, Native.WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+                }
+                catch (Exception ex) { lock (report) errors.Add("buttons test: " + ex); }
+                foreach (var p in procs) { try { if (!p.WaitForExit(2000)) p.Kill(); } catch { } }
+                ui.BeginInvoke(new Action(Finish));
+            }) { IsBackground = true };
+            t.Start();
+        }
+
+        private static ButtonsOverlay OverlayOf(IntPtr w)
+        {
+            var map = (Dictionary<IntPtr, ButtonsOverlay>)typeof(WindowButtons).GetField("overlays", BindingFlags.NonPublic | BindingFlags.Static).GetValue(null);
+            ButtonsOverlay o;
+            return map.TryGetValue(w, out o) ? o : null;
+        }
+
+        private static void ShootOverlay(System.Windows.Threading.Dispatcher ui, IntPtr w, string name, bool active, bool hover, int pressed)
+        {
+            ui.Invoke(new Action(() =>
+            {
+                var o = OverlayOf(w);
+                if (o == null) { report.Add(name + ": NO OVERLAY"); return; }
+                o.TestState(active, hover, pressed);
+            }));
+            System.Threading.Thread.Sleep(120);
+            ui.Invoke(new Action(() =>
+            {
+                var o = OverlayOf(w);
+                if (o == null) return;
+                Shot(o, name);
+                Zoomed(name, 6);
+                o.TestState(true, false, -1);
+            }));
+        }
+
+        /// <summary>The last picture taken, blown up n times with hard pixels, saved next to it as name-x{n}.png.</summary>
+        private static void Zoomed(string name, int n)
+        {
+            string file = Path.Combine(dir, shotNo.ToString("00") + "-" + name + ".png");
+            if (!File.Exists(file)) return;
+            using (var src = new System.Drawing.Bitmap(file))
+            using (var big = new System.Drawing.Bitmap(src.Width * n, src.Height * n))
+            using (var g = System.Drawing.Graphics.FromImage(big))
+            {
+                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.NearestNeighbor;
+                g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.Half;
+                g.DrawImage(src, 0, 0, big.Width, big.Height);
+                big.Save(Path.Combine(dir, shotNo.ToString("00") + "-" + name + "-x" + n + ".png"));
+            }
+        }
+
+        /// <summary>
+        /// Does something to the window, then watches it for 1.5 s: where its Mac buttons are each frame, when they
+        /// first cover the app's own buttons again, and whether they were ever left behind or hidden.
+        /// </summary>
+        private static void Watch(uint me, IntPtr w, string what, Action act)
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            act();
+            long coveredAt = -1, hiddenFrom = -1, hiddenTo = -1, winAt = -1, frameAt = -1;
+            int moves = 0;
+            Native.RECT wr0; Native.GetWindowRect(w, out wr0);
+            var fr0 = Native.FrameRect(w);
+            Native.RECT last = new Native.RECT();
+            while (clock.ElapsedMilliseconds < 1500)
+            {
+                long t = clock.ElapsedMilliseconds;
+                bool up = ButtonsUp(me, w);
+                if (!up) { if (hiddenFrom < 0) hiddenFrom = t; hiddenTo = t; }
+                string c = Coverage(me, w);
+                if (c.EndsWith("(covered)")) { if (coveredAt < 0) coveredAt = t; }
+                else coveredAt = -1;   // must stay covered from then on
+                var o = PatchRect(me, w);
+                if (!Same(o, last)) { moves++; last = o; }
+                Native.RECT wrn; Native.GetWindowRect(w, out wrn);
+                if (winAt < 0 && !Same(wrn, wr0)) winAt = t;
+                if (frameAt < 0 && !Same(Native.FrameRect(w), fr0)) frameAt = t;
+                System.Threading.Thread.Sleep(10);
+            }
+            lock (report) report.Add(what + ": zoomed=" + Native.IsZoomed(w) + ", frame " + Show(Native.FrameRect(w)) + ", buttons " + Show(PatchRect(me, w))
+                + ", covered from " + (coveredAt < 0 ? "NEVER" : coveredAt + "ms") + " (window rect changed " + winAt + "ms, DWM frame " + frameAt + "ms), moved " + moves + "x"
+                + (hiddenFrom >= 0 ? ", hidden " + hiddenFrom + "-" + hiddenTo + "ms" : "") + " | " + Coverage(me, w));
+            if (coveredAt < 0)
+                Application.Current.Dispatcher.Invoke(new Action(() =>
+                {
+                    var o = OverlayOf(w);
+                    if (o == null) { report.Add("  no overlay"); return; }
+                    var lr = Field<Native.RECT>(o, "lastRect");
+                    report.Add("  overlay thinks: placed at " + Field<int>(o, "px") + "," + Field<int>(o, "py") + " " + Field<int>(o, "pw") + "x" + Field<int>(o, "ph")
+                        + ", window last seen " + Show(lr) + ", visible " + o.IsVisible + ", measuring " + Field<bool>(o, "measuring") + ", measured " + Field<double>(o, "measuredWidth"));
+                }));
+        }
+
+        private static Native.RECT PatchRect(uint me, IntPtr win)
+        {
+            var r = new Native.RECT();
+            Native.EnumWindows((h, l) =>
+            {
+                uint p;
+                Native.GetWindowThreadProcessId(h, out p);
+                if (p == me && Native.IsWindowVisible(h) && Native.GetWindow(h, 4) == win) { r = Rect(h); return false; }
+                return true;
+            }, IntPtr.Zero);
+            return r;
+        }
+
+        private static bool Same(Native.RECT a, Native.RECT b) { return a.Left == b.Left && a.Top == b.Top && a.Right == b.Right && a.Bottom == b.Bottom; }
+        private static string Show(Native.RECT r) { return r.Left + "," + r.Top + " " + (r.Right - r.Left) + "x" + (r.Bottom - r.Top); }
+
+        /// <summary>
+        /// The buttons alone, drawn at 100 / 125 / 150 / 200 % on a light and a dark title bar, in every state,
+        /// at their true pixels and blown up 8 times, so their shape can be checked pixel by pixel.
+        /// </summary>
+        private static void ButtonSheet()
+        {
+            var bars = new[] { Color.FromRgb(0xE8, 0xE8, 0xE8), Color.FromRgb(0x2B, 0x2B, 0x2E) };
+            // name, colored, symbols, pressed button, zoomed
+            var states = new object[][] {
+                new object[] { "normal", true, false, -1, false }, new object[] { "hover", true, true, -1, false },
+                new object[] { "press-close", true, true, 0, false }, new object[] { "zoomed-hover", true, true, -1, true },
+                new object[] { "gray", false, false, -1, false } };
+            foreach (double s in new[] { 1.0, 1.25, 1.5, 2.0 })
+            {
+                var stack = new StackPanel { Background = Brushes.White, UseLayoutRounding = true };
+                foreach (var bar in bars)
+                    foreach (var st in states)
+                    {
+                        var line = new StackPanel { Orientation = Orientation.Horizontal, Background = new SolidColorBrush(bar) };
+                        var rowP = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(8, 6, 8, 6) };
+                        for (int i = 0; i < 3; i++)
+                        {
+                            System.Windows.Shapes.Ellipse dot; System.Windows.Shapes.Path glyph;
+                            var g = MacButtons.Light(i, out dot, out glyph);
+                            g.Margin = new Thickness(i == 0 ? 0 : MacButtons.Gap, 0, 0, 0);
+                            MacButtons.Paint(i, dot, glyph, (bool)st[1], (bool)st[2], (int)st[3] == i, (bool)st[4], MacButtons.IsDark(bar), s);
+                            rowP.Children.Add(g);
+                        }
+                        line.Children.Add(rowP);
+                        stack.Children.Add(line);
+                    }
+                stack.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+                stack.Arrange(new Rect(stack.DesiredSize));
+                stack.UpdateLayout();
+                int pw = (int)Math.Ceiling(stack.ActualWidth * s), ph = (int)Math.Ceiling(stack.ActualHeight * s);
+                var rtb = new RenderTargetBitmap(pw, ph, 96 * s, 96 * s, PixelFormats.Pbgra32);
+                rtb.Render(stack);
+                var enc = new PngBitmapEncoder();
+                enc.Frames.Add(BitmapFrame.Create(rtb));
+                string name = "buttons-" + (int)(s * 100);
+                string file = (++shotNo).ToString("00") + "-" + name + ".png";
+                using (var fs = File.Create(Path.Combine(dir, file))) enc.Save(fs);
+                report.Add(file + ": " + pw + "x" + ph);
+                Zoomed(name, 8);
+
+                // The same buttons as the window pictures draw them (GDI+), on the same light bar: should match row 1.
+                int gw = (int)Math.Ceiling(stack.ActualWidth * s), gh = (int)Math.Ceiling(24 * s);
+                using (var bmp = new System.Drawing.Bitmap(gw, gh))
+                using (var gg = System.Drawing.Graphics.FromImage(bmp))
+                {
+                    gg.Clear(System.Drawing.Color.FromArgb(0xE8, 0xE8, 0xE8));
+                    MacButtons.DrawPicture(gg, (float)(8 * s), (float)(6 * s), (float)s);
+                    string pname = "buttons-picture-" + (int)(s * 100);
+                    bmp.Save(Path.Combine(dir, (++shotNo).ToString("00") + "-" + pname + ".png"));
+                    Zoomed(pname, 8);
+                }
+            }
+        }
+
         /// <summary>Tiling placement: left / right / fill on a normal window, and right on one that can't shrink to half.</summary>
         public static void RunTiling(string folder, string testExe)
         {
@@ -1520,7 +1780,7 @@ namespace MacLook
             Native.RECT cb;
             var w = Rect(win);
             if (Native.DwmGetWindowAttribute(win, 5, out cb, 16) != 0) return "no caption bounds";
-            int bl = w.Left + cb.Left, br = w.Left + cb.Right, bt = w.Top + cb.Top;
+            int bl = w.Left + cb.Left, br = w.Left + cb.Right, bt = Math.Max(w.Top + cb.Top, Native.FrameRect(win).Top);   // a maximized frame hangs past the screen top
             IntPtr patch = IntPtr.Zero;
             Native.EnumWindows((h, l) =>
             {

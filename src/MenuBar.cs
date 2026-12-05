@@ -653,13 +653,28 @@ namespace MacLook
             }
         }
 
-        private static bool IsFullscreen(IntPtr fg)
+        [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool GetClientRect(IntPtr h, out Native.RECT r);
+        [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool ClientToScreen(IntPtr h, ref Native.POINT p);
+        private const long WS_CAPTION = 0xC00000;
+
+        /// <summary>
+        /// A game or video filling the screen: its content (not just its frame) covers the whole main screen.
+        /// A maximized window with a title bar is never fullscreen, like a zoomed window on a Mac: the menu bar,
+        /// Dock, widgets and window buttons all stay. (Its frame hangs a few pixels past the screen edges, which
+        /// used to count as covering the screen whenever nothing reserved the top or bottom.)
+        /// </summary>
+        internal static bool IsFullscreen(IntPtr fg)
         {
             if (fg == IntPtr.Zero || WindowTracker.IsOwn(fg) || WindowTracker.IsShellWindow(fg)) return false;
-            Native.RECT r;
-            if (!Native.GetWindowRect(fg, out r)) return false;
+            long style = Native.GetWindowLongPtr(fg, -16 /* GWL_STYLE */).ToInt64();
+            if (Native.IsZoomed(fg) && (style & WS_CAPTION) == WS_CAPTION) return false;
+            Native.RECT c;
+            if (!GetClientRect(fg, out c)) return false;
+            var tl = new Native.POINT { X = c.Left, Y = c.Top };
+            var br = new Native.POINT { X = c.Right, Y = c.Bottom };
+            if (!ClientToScreen(fg, ref tl) || !ClientToScreen(fg, ref br)) return false;
             var b = System.Windows.Forms.Screen.PrimaryScreen.Bounds;
-            return r.Left <= b.Left && r.Top <= b.Top && r.Right >= b.Right && r.Bottom >= b.Bottom;
+            return tl.X <= b.Left && tl.Y <= b.Top && br.X >= b.Right && br.Y >= b.Bottom;
         }
 
         private void SlowTick()
