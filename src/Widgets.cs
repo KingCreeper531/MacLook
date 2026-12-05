@@ -481,6 +481,7 @@ namespace MacLook
             if (body == null || body.Background != null || LiveGlass.Unsupported) return;   // weather draws its own sky
             live = new LiveGlass(this, card, () => GlassStyles.Fresh(GlassStyles.Widget), () => !Widgets.Dimmed);
             live.AlsoExclude = () => Widgets.WindowsExcept(this);
+            live.BehindApps = true;   // under every app: apps moving in front of it don't change what's behind
             live.Start();
         }
 

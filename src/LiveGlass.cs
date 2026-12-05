@@ -32,7 +32,8 @@ namespace MacLook
 
         private const uint WDA_NONE = 0, WDA_EXCLUDEFROMCAPTURE = 0x11;
         private const int TickMs = 66;          // at most ~15 grabs a second, while windows move nearby
-        private const int IdleRefreshMs = 3000; // otherwise, now and then (videos, live wallpapers)
+        private const int IdleRefreshMs = 3000; // otherwise, now and then (videos, live wallpapers) ...
+        private const int MaxIdleRefreshMs = 60000; // ... less and less often while nothing behind changes, down to this
         private const int Margin = 48;          // extra pixels around the surface, for the blur and the bent edge
 
         private const uint EVENT_SYSTEM_FOREGROUND = 3, EVENT_SYSTEM_MINIMIZEEND = 0x17;
@@ -41,6 +42,10 @@ namespace MacLook
 
         /// <summary>This Windows can't exclude a window from capture (before Windows 10 2004): use desktop photos.</summary>
         public static bool Unsupported { get { return refused || !Native.CanExcludeFromCapture; } }
+
+        /// <summary>Screen grabs taken so far (each one briefly takes the surfaces out of screen capture).</summary>
+        public static int Grabs { get { return grabs; } }
+        private static int grabs;
         private static bool refused;
 
         private static readonly List<LiveGlass> all = new List<LiveGlass>();
@@ -58,6 +63,7 @@ namespace MacLook
         private int generation;        // bumped by Invalidate, so a grab already in flight can't undo it
         private Native.RECT placed, grabbedAt;   // where the surface is now / was at the last grab (screen px)
         private DateTime lastGrab = DateTime.MinValue;
+        private int idleMs = IdleRefreshMs;   // grows while the idle grabs keep finding the same picture
         private Native.RECT watch;   // screen area whose changes matter to this surface
 
         public LiveGlass(Window win, Border target, Func<GlassStyle> style, Func<bool> active)
@@ -82,6 +88,13 @@ namespace MacLook
         /// </summary>
         public Func<IntPtr[]> AlsoExclude;
 
+        /// <summary>
+        /// The surface sits under every app window (the desktop widgets): apps moving around are in front of it and
+        /// can't change what's behind it, so they don't make it grab again. Every grab briefly takes the surfaces out
+        /// of screen capture, which on some PCs shows as a flicker, so the fewer the better.
+        /// </summary>
+        public bool BehindApps;
+
         /// <summary>It has put a picture of its own on the surface (until then the surface needs a photo).</summary>
         public bool HasFrame { get; private set; }
 
@@ -100,7 +113,7 @@ namespace MacLook
         }
 
         /// <summary>Something changed on our side (theme, glass settings, size): render again on the next tick.</summary>
-        public void Invalidate() { lastSig = 0; generation++; dirty = true; }
+        public void Invalidate() { lastSig = 0; generation++; dirty = true; idleMs = IdleRefreshMs; }
 
         /// <summary>Re-grab everything soon (e.g. the wallpaper changed).</summary>
         public static void InvalidateAll() { foreach (var g in all) g.Invalidate(); }
@@ -149,7 +162,7 @@ namespace MacLook
                 }
                 foreach (var g in all)
                 {
-                    if (g.dirty) continue;
+                    if (g.dirty || g.BehindApps) continue;
                     if (r.Left < g.watch.Right && r.Right > g.watch.Left && r.Top < g.watch.Bottom && r.Bottom > g.watch.Top)
                         g.dirty = true;
                 }
@@ -178,8 +191,8 @@ namespace MacLook
                 // then grab where it ended up. Our own windows raise no events, so this is how we notice.
                 var now = new Native.RECT { Left = x, Top = y, Right = x + w, Bottom = y + h };
                 if (!Same(now, placed)) { placed = now; return; }
-                bool due = dirty || !Same(now, grabbedAt) || (DateTime.Now - lastGrab).TotalMilliseconds >= IdleRefreshMs;
-                if (!due) return;
+                bool asked = dirty || !Same(now, grabbedAt);
+                if (!asked && (DateTime.Now - lastGrab).TotalMilliseconds < idleMs) return;
                 var s = style();
 
                 // Grab a little more than the surface (the blur and the curved edge look past it), kept on screen.
@@ -221,6 +234,7 @@ namespace MacLook
                                 if (!SetWindowDisplayAffinity(me, WDA_EXCLUDEFROMCAPTURE)) failed = true;
                                 else
                                 {
+                                    Interlocked.Increment(ref grabs);
                                     DwmFlush();   // wait until the screen is composed without us
                                     pix = ScreenCapture.CaptureRegion(cx, cy, cw, ch);
                                 }
@@ -257,6 +271,9 @@ namespace MacLook
                         }
                         // Remember what's on show, unless an Invalidate came in meanwhile (then render again next time).
                         if (sig != 0 && gen == generation) lastSig = sig;
+                        // Nothing changed behind it since last time: look again less often (a video or a live
+                        // wallpaper keeps changing, so it stays at the quick refresh).
+                        if (sig != 0) idleMs = sig == prevSig ? Math.Min(MaxIdleRefreshMs, idleMs * 2) : IdleRefreshMs;
                         if (brightness >= 0 && Behind != null) { try { Behind(brightness); } catch (Exception ex) { Program.Log(ex); } }
                         if (img == null) return;
                         var brush = new ImageBrush(img) { Stretch = Stretch.Fill };

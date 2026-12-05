@@ -174,6 +174,16 @@ namespace MacLook
                 var glassy = Widgets.Placed.Where(w => w.Kind != "weather").ToList();
                 report.Add("live glass: " + glassy.Count(w => w.Window.ShowsLiveGlass) + " of " + glassy.Count + " glass widgets show what's behind them" +
                            (LiveGlass.Unsupported ? " (this Windows can't, so they use the wallpaper picture)" : ""));
+                glassGrabs = LiveGlass.Grabs;
+            });
+            // Nothing changes behind them for 30 s: each grab briefly takes the widgets out of screen capture (a
+            // flicker on some PCs), so they should look again less and less often, not every 3 s.
+            Step(30000, () =>
+            {
+                int n = Widgets.Placed.Count(w => w.Window.ShowsLiveGlass);
+                int grabs = LiveGlass.Grabs - glassGrabs;
+                report.Add("live glass, 30 s with nothing changing: " + grabs + " grabs for " + n + " widgets (a grab every 3 s would be " + (n * 10) + ")"
+                    + (n > 0 && grabs > n * 5 ? "  <-- TOO MANY" : ""));
             });
             // Every other kind and size.
             var more = new[] { "weather s", "weather l", "stormcentral s", "stormcentral m", "stormcentral l", "claude s", "ai m", "ollama m", "ollama l", "clock m", "calendar m", "calendar l" };
@@ -721,6 +731,7 @@ namespace MacLook
             return "other";
         }
 
+        private static int glassGrabs;
         private static void Step(int waitMs, Action a) { steps.Add(new KeyValuePair<int, Action>(waitMs, a)); }
 
         private static void Next(int i)
