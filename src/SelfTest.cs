@@ -1495,6 +1495,188 @@ namespace MacLook
             t.Start();
         }
 
+        // ------------------------------------------------------------------ flicker (--windows <TestWin.exe> --flicker)
+        private class Watcher
+        {
+            public string Phase = "start";
+            public readonly List<string> Order = new List<string>();
+            public readonly Dictionary<string, Dictionary<string, int>> Counts = new Dictionary<string, Dictionary<string, int>>();
+            public readonly Dictionary<string, string> Last = new Dictionary<string, string>();
+            public int GrabsAtPhase;
+            public List<string> Log = new List<string>();
+            public System.Diagnostics.Stopwatch Clock = System.Diagnostics.Stopwatch.StartNew();
+
+            public void Note(string what, string state)
+            {
+                string was;
+                if (Last.TryGetValue(what, out was) && was == state) return;
+                bool first = was == null;
+                Last[what] = state;
+                if (first) return;
+                if (Log != null && what.StartsWith("Mac buttons")) Log.Add(Phase.Substring(0, 1) + " +" + Clock.ElapsedMilliseconds + "ms " + what + " -> " + state);
+                if (!Counts.ContainsKey(Phase)) { Counts[Phase] = new Dictionary<string, int>(); Order.Add(Phase); }
+                int n; Counts[Phase].TryGetValue(what, out n); Counts[Phase][what] = n + 1;
+            }
+        }
+
+        /// <summary>
+        /// The menu bar, Dock, widgets and Mac buttons running together while a test app is used like a person would:
+        /// idle, opened, maximized and restored, dragged across the widgets, switched with another app, and a
+        /// borderless fullscreen "game". Counts, per phase, every time one of them hides, shows, fades or moves,
+        /// and every live glass grab. Only the game should make the bars and widgets go away (once) and come back.
+        /// </summary>
+        public static void RunFlicker(string folder, string testExe)
+        {
+            dir = folder;
+            Directory.CreateDirectory(dir);
+            Program.LogHook = s => { lock (report) { if (s.Contains("Exception") || s.Contains("   at ")) errors.Add(s); else if (!s.StartsWith("Launchpad leaves out")) report.Add("  log: " + s); } };
+            var ui = Application.Current.Dispatcher;
+            string file = Path.Combine(dir, "widgets-flicker.txt");
+            if (File.Exists(file)) File.Delete(file);
+            Widgets.UseFile(file);
+            WeatherService.Fake = FakeWeather(2, true, false);
+            StormCentralService.Fake = FakeStorm("none");
+            var watch = new Watcher();
+            var tick = new System.Windows.Threading.DispatcherTimer(System.Windows.Threading.DispatcherPriority.Normal) { Interval = TimeSpan.FromMilliseconds(15) };
+            IntPtr[] apps = new IntPtr[3];
+            tick.Tick += (s, e) =>
+            {
+                try
+                {
+                    watch.Note("menu bar shown", Program.MenuBar.IsVisible.ToString());
+                    watch.Note("Dock shown", Program.Dock.IsVisible.ToString());
+                    watch.Note("menu bar moved", Program.MenuBar.Left + "," + Program.MenuBar.Top + " " + Program.MenuBar.ActualWidth + "x" + Program.MenuBar.ActualHeight);
+                    watch.Note("Dock moved", Program.Dock.Left + "," + Program.Dock.Top + " " + Program.Dock.ActualWidth + "x" + Program.Dock.ActualHeight);
+                    watch.Note("fullscreen mode", Program.IsFullscreen.ToString());
+                    watch.Note("widgets faded", Widgets.Dimmed.ToString());
+                    watch.Note("widgets raised above apps", Widgets.Raised.ToString());
+                    int i = 0;
+                    foreach (var w in Widgets.Placed)
+                    {
+                        if (w.Window == null) continue;
+                        watch.Note("widget " + (i++) + " shown", w.Window.IsVisible.ToString());
+                        watch.Note("widget opacity " + w.Kind + w.Size, (w.Window.Opacity < 0.99 ? "dim" : "full"));
+                    }
+                    for (int a = 0; a < apps.Length; a++)
+                        if (apps[a] != IntPtr.Zero && Native.IsWindow(apps[a]))
+                        {
+                            var o = OverlayOf(apps[a]);
+                            watch.Note("Mac buttons of app " + (a + 1) + " shown", (o != null && o.IsVisible).ToString());
+                        }
+                    watch.Note("menu bar text", (Program.MenuBar.Resources.Contains("BarFg") ? Program.MenuBar.Resources["BarFg"].ToString() : "-"));
+                }
+                catch (Exception ex) { errors.Add("flicker watch: " + ex.Message); tick.Stop(); }
+            };
+            Action<string> phase = name => ui.Invoke(new Action(() =>
+            {
+                int grabs = LiveGlass.Grabs - watch.GrabsAtPhase;
+                if (grabs > 0) { if (!watch.Counts.ContainsKey(watch.Phase)) { watch.Counts[watch.Phase] = new Dictionary<string, int>(); watch.Order.Add(watch.Phase); } watch.Counts[watch.Phase]["live glass grabs"] = grabs; }
+                watch.GrabsAtPhase = LiveGlass.Grabs;
+                watch.Phase = name;
+                watch.Log.Add("-- " + name + " at +" + watch.Clock.ElapsedMilliseconds + "ms");
+            }));
+            var t = new System.Threading.Thread(() =>
+            {
+                var procs = new List<System.Diagnostics.Process>();
+                Func<string, IntPtr> open = args =>
+                {
+                    var p = System.Diagnostics.Process.Start(testExe, args);
+                    procs.Add(p);
+                    IntPtr h = IntPtr.Zero;
+                    var c = System.Diagnostics.Stopwatch.StartNew();
+                    while (h == IntPtr.Zero && c.ElapsedMilliseconds < 8000) { h = FindTestWindow((uint)p.Id); System.Threading.Thread.Sleep(5); }
+                    return h;
+                };
+                try
+                {
+                    System.Threading.Thread.Sleep(2500);   // the menu bar and Dock come up
+                    ui.Invoke(new Action(() => { Settings.WidgetsSeeded = false; Widgets.Start(); }));
+                    System.Threading.Thread.Sleep(3000);
+                    ui.Invoke(new Action(() => { tick.Start(); watch.GrabsAtPhase = LiveGlass.Grabs; report.Add("widgets: " + Widgets.Placed.Count + ", live glass on: " + Settings.LiveGlass + (LiveGlass.Unsupported ? " (unsupported here)" : "") + ", fade behind apps: " + Settings.WidgetsDim); }));
+
+                    phase("1 idle, nothing open (20 s)");
+                    System.Threading.Thread.Sleep(20000);
+
+                    phase("2 an app opens (5 s)");
+                    apps[0] = open("1");
+                    Front(ui, apps[0]);
+                    System.Threading.Thread.Sleep(5000);
+
+                    phase("3 app sits there in front (15 s)");
+                    System.Threading.Thread.Sleep(15000);
+
+                    phase("4 maximize, wait, restore (green)");
+                    ui.Invoke(new Action(() => OverlayOf(apps[0]).Press(2)));
+                    System.Threading.Thread.Sleep(3000);
+                    ui.Invoke(new Action(() => OverlayOf(apps[0]).Press(2)));
+                    System.Threading.Thread.Sleep(3000);
+
+                    phase("5 dragged across the widgets and the Dock (3 s)");
+                    var wa = System.Windows.Forms.Screen.PrimaryScreen.Bounds;
+                    for (int i = 0; i <= 60; i++)
+                    {
+                        int x = wa.Left + (wa.Width - 900) * i / 60, y = wa.Top + 40 + (wa.Height - 700) * ((i * 7) % 60) / 60;
+                        Native.SetWindowPos(apps[0], IntPtr.Zero, x, y, 0, 0, 1 | 4 | 0x10);
+                        System.Threading.Thread.Sleep(50);
+                    }
+                    System.Threading.Thread.Sleep(2000);
+
+                    phase("6 switching between two apps (10 times)");
+                    apps[1] = open("2");
+                    System.Threading.Thread.Sleep(1500);
+                    int took = 0;
+                    for (int i = 0; i < 10; i++)
+                    {
+                        IntPtr to = apps[i % 2];
+                        ui.Invoke(new Action(() => Native.ActivateWindow(to)));
+                        if (Native.GetForegroundWindow() == to) took++;
+                        Front(ui, to);
+                        System.Threading.Thread.Sleep(600);
+                    }
+                    lock (report) report.Add("app switches that took: " + took + " of 10");
+
+                    phase("7 a borderless fullscreen game (4 s)");
+                    apps[2] = open("3 borderless");
+                    if (apps[2] != IntPtr.Zero) { ui.Invoke(new Action(() => Native.ActivateWindow(apps[2]))); Front(ui, apps[2]); }
+                    System.Threading.Thread.Sleep(4000);
+
+                    phase("8 game closed (4 s)");
+                    if (apps[2] != IntPtr.Zero) Native.PostMessage(apps[2], Native.WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+                    Front(ui, apps[1]);
+                    System.Threading.Thread.Sleep(4000);
+                    phase("end");
+                }
+                catch (Exception ex) { lock (report) errors.Add("flicker test: " + ex); }
+                ui.Invoke(new Action(() =>
+                {
+                    MenuBarWindow.TestForeground = IntPtr.Zero;
+                    tick.Stop();
+                    foreach (var ph in watch.Order)
+                        report.Add(ph + ": " + string.Join(", ", watch.Counts[ph].OrderBy(kv => kv.Key).Select(kv => kv.Key + " x" + kv.Value).ToArray()));
+                    report.Add("(phases not listed: nothing changed)");
+                    report.AddRange(watch.Log);
+                }));
+                foreach (var h in apps) if (h != IntPtr.Zero && Native.IsWindow(h)) Native.PostMessage(h, Native.WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+                foreach (var p in procs) { try { if (!p.WaitForExit(2000)) p.Kill(); } catch { } }
+                ui.BeginInvoke(new Action(Finish));
+            }) { IsBackground = true };
+            t.Start();
+        }
+
+        /// <summary>
+        /// Tell the menu bar, widgets and Mac buttons that this window came to the front, as Windows would (the hidden
+        /// test desktop can't hand focus to another window).
+        /// </summary>
+        private static void Front(System.Windows.Threading.Dispatcher ui, IntPtr h)
+        {
+            ui.Invoke(new Action(() =>
+            {
+                MenuBarWindow.TestForeground = h;
+                typeof(Widgets).GetMethod("OnForeground", BindingFlags.NonPublic | BindingFlags.Static).Invoke(null, new object[] { h });
+                typeof(WindowButtons).GetMethod("SetActive", BindingFlags.NonPublic | BindingFlags.Static).Invoke(null, new object[] { h });
+            }));
+        }
+
         private static ButtonsOverlay OverlayOf(IntPtr w)
         {
             var map = (Dictionary<IntPtr, ButtonsOverlay>)typeof(WindowButtons).GetField("overlays", BindingFlags.NonPublic | BindingFlags.Static).GetValue(null);

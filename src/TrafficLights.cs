@@ -112,6 +112,9 @@ namespace MacLook
 
         private static void SyncSoon() { if (soon != null) { soon.Stop(); soon.Start(); } }
 
+        /// <summary>A game or video left (or entered) fullscreen: the buttons follow right away, with the bars.</summary>
+        public static void FullscreenChanged() { if (running) Sync(); }
+
         /// <summary>A window just became visible again (e.g. after its opening animation): place its buttons now.</summary>
         /// <summary>Mac buttons cover this window right now (Windows' own open/close animation stays off for it).</summary>
         public static bool Covers(IntPtr h) { return overlays.ContainsKey(h); }
@@ -562,6 +565,10 @@ namespace MacLook
         public void Position()
         {
             if (closed) return;   // e.g. a delayed re-sample arriving after Remove()
+            // A game or video is fullscreen: stay hidden (the window behind it may get focus as it closes; showing
+            // the buttons then would only have them hidden again a moment later, a blink). They all come back at
+            // once when fullscreen ends.
+            if (Program.IsFullscreen) { HideOverlay(); return; }
             if (WindowAnimator.IsOpening(target)) { HideOverlay(); return; }   // window still invisible: no floating buttons
             if (!Native.IsWindow(target) || Native.IsIconic(target) || !Native.IsWindowVisible(target)) { HideOverlay(); return; }
             var r = Native.FrameRect(target);
@@ -790,6 +797,7 @@ namespace MacLook
         public void Follow()
         {
             if (closed) return;
+            if (Program.IsFullscreen) { HideOverlay(); return; }
             if (WindowAnimator.IsOpening(target)) { HideOverlay(); return; }
             if (!Native.IsWindow(target) || Native.IsIconic(target) || !Native.IsWindowVisible(target)) { HideOverlay(); return; }
             var r = Native.FrameRect(target);

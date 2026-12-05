@@ -170,6 +170,7 @@ namespace MacLook
                         if (Array.IndexOf(args, "--stage") >= 0) SelfTest.RunStage(selftest, args[wa + 1]);
                         else if (Array.IndexOf(args, "--tiling") >= 0) SelfTest.RunTiling(selftest, args[wa + 1]);
                         else if (Array.IndexOf(args, "--buttons") >= 0) SelfTest.RunButtons(selftest, args[wa + 1]);
+                        else if (Array.IndexOf(args, "--flicker") >= 0) SelfTest.RunFlicker(selftest, args[wa + 1]);
                         else SelfTest.RunWindows(selftest, args[wa + 1], 10);
                     }
                     else if (Array.IndexOf(args, "--cpu") >= 0) SelfTest.RunCpu(selftest);
@@ -234,6 +235,7 @@ namespace MacLook
         {
             IsFullscreen = fs;
             Try(() => MiniPlayer.SetFullscreen(fs));   // the floating mini player stays out of games too
+            Try(WindowButtons.FullscreenChanged);   // the Mac buttons go and come back with the bars
             if (!started || recapturing) return;   // RecaptureDesktop checks IsFullscreen when it finishes
             Try(Widgets.Apply);   // widgets stay out of fullscreen games and videos
             if (fs) { MenuBar.Hide(); Dock.Hide(); }

@@ -617,10 +617,13 @@ namespace MacLook
             return IntPtr.Zero;
         }
 
+        /// <summary>Self-test only: the window to treat as in front (the hidden test desktop can't switch focus).</summary>
+        internal static IntPtr TestForeground;
+
         private void FastTick()
         {
             Taskbar.Enforce();
-            IntPtr fg = Native.GetForegroundWindow();
+            IntPtr fg = TestForeground != IntPtr.Zero ? TestForeground : Native.GetForegroundWindow();
             if (fg != lastForeground)
             {
                 lastForeground = fg;
