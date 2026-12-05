@@ -443,15 +443,7 @@ namespace MacLook
             using (var br = new System.Drawing.SolidBrush(System.Drawing.Color.FromArgb(rgb | unchecked((int)0xFF000000))))
                 g.FillRectangle(br, x, y, w, hh);
 
-            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-            float d = (float)(MacButtons.Diameter * s), gap = (float)(MacButtons.Gap * s);
-            float right = x + w - (float)(MacButtons.RightMargin * s), top = y + hh / 2f - d / 2;
-            for (int i = 0; i < 3; i++)
-            {
-                float left = right - (3 - i) * d - (2 - i) * gap;
-                var fill = MacButtons.Fill[i];
-                using (var br = new System.Drawing.SolidBrush(System.Drawing.Color.FromArgb(fill.R, fill.G, fill.B))) g.FillEllipse(br, left, top, d, d);
-            }
+            MacButtons.DrawPicture(g, MacButtons.RowLeft(x, w, s), y + hh / 2f - (float)(MacButtons.Diameter * s) / 2, s);
         }
 
         // ------------------------------------------------------------------ opening animation

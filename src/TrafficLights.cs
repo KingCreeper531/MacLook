@@ -161,7 +161,7 @@ namespace MacLook
                         if (overlays.ContainsKey(h)) Remove(h);
                         break;
                     case EVENT_OBJECT_LOCATIONCHANGE:
-                        if (overlays.TryGetValue(h, out o)) { o.Follow(); Track(h, DateTime.Now.AddMilliseconds(TrackAfterMoveMs)); }
+                        if (overlays.TryGetValue(h, out o)) { o.Follow(); Track(h, DateTime.Now.AddMilliseconds(TrackAfterMoveMs)); SettleLater(h); }
                         break;
                     case EVENT_SYSTEM_MOVESIZESTART:
                         Track(h, DateTime.MaxValue);   // follow every frame for the whole drag / resize
@@ -170,10 +170,35 @@ namespace MacLook
                         if (overlays.TryGetValue(h, out o)) { o.Follow(); Track(h, DateTime.Now.AddMilliseconds(TrackAfterMoveMs)); }
                         ButtonsOverlay done;
                         if (overlays.TryGetValue(h, out done) && tracking.ContainsKey(done)) tracking[done] = DateTime.Now.AddMilliseconds(TrackAfterMoveMs);
+                        SettleLater(h);
                         break;
                 }
             }
             catch (Exception ex) { Program.Log(ex); }
+        }
+
+        // Moves per window: a window that has been still for a moment gets its buttons fully placed once more.
+        private static readonly Dictionary<IntPtr, int> moveCount = new Dictionary<IntPtr, int>();
+        private const int SettleMs = 90, SettleAgainMs = 350;
+
+        /// <summary>
+        /// After a window moves (dragged, maximized, tiled, snapped): once it has stopped, place its buttons again
+        /// from scratch, and once more a little later. The per-frame follow only runs while the screen is redrawing
+        /// and can miss the last step of a jump; without this the buttons could wait for the next round-up, or be
+        /// left at the window's old spot.
+        /// </summary>
+        private static void SettleLater(IntPtr h)
+        {
+            int n; moveCount.TryGetValue(h, out n);
+            moveCount[h] = ++n;
+            foreach (int ms in new[] { SettleMs, SettleAgainMs })
+                Launcher.Later(ms, () =>
+                {
+                    int now; ButtonsOverlay o;
+                    if (!running || !moveCount.TryGetValue(h, out now) || now != n || !overlays.TryGetValue(h, out o)) return;
+                    try { o.Position(); } catch (Exception ex) { Program.Log(ex); }
+                    if (ms == SettleAgainMs) moveCount.Remove(h);
+                });
         }
 
         private static void SetActive(IntPtr h)
@@ -270,6 +295,92 @@ namespace MacLook
         public const double Diameter = 12, Gap = 8, RightMargin = 14;
         public static readonly Color[] Fill = { Color.FromRgb(0xFF, 0x5F, 0x57), Color.FromRgb(0xFE, 0xBC, 0x2E), Color.FromRgb(0x28, 0xC8, 0x40) };
         public static readonly Color[] Rim = { Color.FromRgb(0xE0, 0x44, 0x3E), Color.FromRgb(0xDE, 0xA1, 0x23), Color.FromRgb(0x1A, 0xAB, 0x29) };
+        /// <summary>The symbols shown on hover: each a deep shade of its own button, like macOS.</summary>
+        public static readonly Color[] Glyph = { Color.FromRgb(0x4D, 0x00, 0x00), Color.FromRgb(0x99, 0x57, 0x00), Color.FromRgb(0x00, 0x65, 0x00) };
+
+        /// <summary>Gray buttons of a background window, on a light or a dark title bar.</summary>
+        public static Color InactiveFill(bool darkBar) { return darkBar ? Color.FromRgb(0x4D, 0x4D, 0x50) : Color.FromRgb(0xD3, 0xD3, 0xD6); }
+        public static Color InactiveRim(bool darkBar) { return darkBar ? Color.FromRgb(0x40, 0x40, 0x43) : Color.FromRgb(0xC2, 0xC2, 0xC6); }
+
+        /// <summary>A button held down: about a quarter darker.</summary>
+        public static Color Pressed(Color c) { return Color.FromRgb((byte)(c.R * 0.74), (byte)(c.G * 0.74), (byte)(c.B * 0.74)); }
+
+        /// <summary>Is a title bar of this colour dark (so the gray buttons on it should be the dark gray)?</summary>
+        public static bool IsDark(Color c) { return 0.299 * c.R + 0.587 * c.G + 0.114 * c.B < 128; }
+
+        // Symbols, drawn in a 12 x 12 box like the button (macOS Big Sur and later), on whole pixels at 100 %:
+        // × close, − minimize, two arrows apart = full screen, two arrows together = back from full screen.
+        // The × runs through pixel centres (3.5 to 8.5), so at 100 % each stroke is six whole pixels, even about the middle.
+        private static readonly Geometry CloseShape = Frozen("M3.5,3.5 L8.5,8.5 M8.5,3.5 L3.5,8.5");
+        private static readonly Geometry FullShape = Frozen("M3,3 L7.5,3 L3,7.5 Z M9,9 L4.5,9 L9,4.5 Z");
+        private static readonly Geometry UnfullShape = Frozen("M5,5 L5,2 L2,5 Z M7,7 L7,10 L10,7 Z");
+        private static readonly Dictionary<double, Geometry> minimizeAt = new Dictionary<double, Geometry>();
+
+        private static Geometry Frozen(string s) { var g = Geometry.Parse(s); g.Freeze(); return g; }
+
+        /// <summary>The minimize bar, one point thick, laid exactly on whole pixels at this screen scale.</summary>
+        private static Geometry MinimizeShape(double scale)
+        {
+            if (scale <= 0) scale = 1;
+            Geometry g;
+            if (minimizeAt.TryGetValue(scale, out g)) return g;
+            double px = Math.Max(1, Math.Round(scale));           // thickness in real pixels
+            double top = Math.Floor(Diameter / 2 * scale - px / 2); // centred, the odd half pixel going up
+            g = new RectangleGeometry(new Rect(3, top / scale, 6, px / scale));
+            g.Freeze();
+            minimizeAt[scale] = g;
+            return g;
+        }
+
+        /// <summary>One button: a circle with its rim, and its symbol on top (hidden until hovered).</summary>
+        public static Grid Light(int i, out Ellipse dot, out Path glyph)
+        {
+            var g = new Grid { Width = Diameter, Height = Diameter, Background = Brushes.Transparent, SnapsToDevicePixels = true };
+            dot = new Ellipse { StrokeThickness = 0.5 };
+            g.Children.Add(dot);
+            glyph = new Path { Width = Diameter, Height = Diameter, Stretch = Stretch.None, Opacity = 0, IsHitTestVisible = false };
+            if (i == 0) { glyph.StrokeThickness = 1.05; glyph.StrokeStartLineCap = PenLineCap.Round; glyph.StrokeEndLineCap = PenLineCap.Round; }
+            g.Children.Add(glyph);
+            return g;
+        }
+
+        /// <summary>
+        /// Paints one button. color: red / yellow / green (else gray); symbol: show its symbol (the pointer is over the
+        /// buttons); pressed: held down; zoomed: the window is maximized (green offers the way back); darkBar: the
+        /// title bar underneath is dark (only matters for gray); scale: the screen's pixels per point.
+        /// </summary>
+        public static void Paint(int i, Ellipse dot, Path glyph, bool color, bool symbol, bool pressed, bool zoomed, bool darkBar, double scale)
+        {
+            Color fill = color ? Fill[i] : InactiveFill(darkBar), rim = color ? Rim[i] : InactiveRim(darkBar);
+            if (pressed) { fill = Pressed(fill); rim = Pressed(rim); }
+            dot.Fill = new SolidColorBrush(fill);
+            dot.Stroke = new SolidColorBrush(rim);
+            var ink = new SolidColorBrush(pressed ? Pressed(Glyph[i]) : Glyph[i]);
+            glyph.Data = i == 0 ? CloseShape : i == 1 ? MinimizeShape(scale) : zoomed ? UnfullShape : FullShape;
+            if (i == 0) { glyph.Stroke = ink; glyph.Fill = null; } else { glyph.Fill = ink; glyph.Stroke = null; }
+            glyph.Opacity = symbol && color ? 1 : 0;
+        }
+
+        /// <summary>The three buttons in a window picture (GDI+), matching the live ones: fill and rim.</summary>
+        public static void DrawPicture(System.Drawing.Graphics g, float x, float y, float s)
+        {
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            var offsetWas = g.PixelOffsetMode;
+            g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.Half;   // pixel centres, like WPF: same size, no halo
+            float d = (float)(Diameter * s), gap = (float)(Gap * s), rim = Math.Max(0.5f, 0.5f * s);
+            for (int i = 0; i < 3; i++)
+            {
+                float left = x + i * (d + gap);
+                using (var br = new System.Drawing.SolidBrush(System.Drawing.Color.FromArgb(Fill[i].R, Fill[i].G, Fill[i].B)))
+                    g.FillEllipse(br, left, y, d, d);
+                using (var pen = new System.Drawing.Pen(System.Drawing.Color.FromArgb(Rim[i].R, Rim[i].G, Rim[i].B), rim))
+                    g.DrawEllipse(pen, left + rim / 2, y + rim / 2, d - rim, d - rim);
+            }
+            g.PixelOffsetMode = offsetWas;
+        }
+
+        /// <summary>Where the three buttons start (left edge) in a caption area of x..x+w at scale s.</summary>
+        public static float RowLeft(float x, float w, float s) { return x + w - (float)(RightMargin * s) - 3 * (float)(Diameter * s) - 2 * (float)(Gap * s); }
 
         // Title bar samples: this far left of the buttons (DIPs) ...
         private static readonly int[] SampleLeft = { 4, 16, 34 };
@@ -316,10 +427,11 @@ namespace MacLook
         private int px, py, pw, ph;   // where the overlay currently is (physical pixels)
         private const uint SWP_NOSIZE = 0x1, SWP_NOZORDER = 0x4, SWP_NOACTIVATE = 0x10, SWP_NOOWNERZORDER = 0x200, SWP_NOSENDCHANGING = 0x400;
         private readonly Ellipse[] dots = new Ellipse[3];
-        private readonly TextBlock[] symbols = new TextBlock[3];
+        private readonly Path[] symbols = new Path[3];
         private readonly StackPanel row;
         private readonly Border patch;
-        private bool isActive, hover, sampled, closed;
+        private bool isActive, hover, sampled, closed, zoomed, pressedInside;
+        private int pressed = -1;
         private Native.RECT lastRect;
         private DateTime lastSample = DateTime.MinValue, lastMove = DateTime.MinValue;
 
@@ -333,11 +445,14 @@ namespace MacLook
             ShowActivated = false;
             ResizeMode = ResizeMode.NoResize;
 
-            row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            UseLayoutRounding = true;   // the circles land on whole pixels at every scale
+            // Almost-clear background: the gaps between the buttons are part of the row, so the symbols don't blink
+            // off while the pointer crosses from one button to the next (and a click there doesn't reach the app).
+            row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Background = new SolidColorBrush(Color.FromArgb(1, 0, 0, 0)) };
+            patch = new Border { Child = row };
             for (int i = 0; i < 3; i++) row.Children.Add(Light(i));
             row.MouseEnter += (s, e) => { hover = true; Paint(); };
-            row.MouseLeave += (s, e) => { hover = false; Paint(); };
-            patch = new Border { Child = row };
+            row.MouseLeave += (s, e) => { if (pressed >= 0) return; hover = false; Paint(); };
             Content = patch;
 
             var hwnd = new WindowInteropHelper(this).EnsureHandle();
@@ -366,39 +481,69 @@ namespace MacLook
 
         private UIElement Light(int i)
         {
-            var g = new Grid { Width = MacButtons.Diameter, Height = MacButtons.Diameter, Margin = new Thickness(i == 0 ? 0 : MacButtons.Gap, 0, 0, 0), Cursor = Cursors.Hand, Background = Brushes.Transparent };
-            dots[i] = new Ellipse { StrokeThickness = 0.6 };
-            g.Children.Add(dots[i]);
-            symbols[i] = new TextBlock
-            {
-                Text = i == 0 ? "×" : i == 1 ? "−" : "+", FontSize = i == 2 ? 10.5 : 11, FontWeight = FontWeights.Bold, Opacity = 0,
-                Margin = new Thickness(0, -2, 0, 0), Foreground = new SolidColorBrush(Color.FromArgb(150, 60, 0, 0)),
-                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
-            };
-            g.Children.Add(symbols[i]);
+            Ellipse dot; Path glyph;
+            var g = MacButtons.Light(i, out dot, out glyph);
+            dots[i] = dot; symbols[i] = glyph;
+            g.Margin = new Thickness(i == 0 ? 0 : MacButtons.Gap, 0, 0, 0);
             int index = i;
-            g.MouseLeftButtonDown += (s, e) => e.Handled = true;
+            // Like a Mac button: it darkens while held, lets go without acting if the pointer slides off first.
+            g.MouseLeftButtonDown += (s, e) =>
+            {
+                e.Handled = true;
+                pressed = index; pressedInside = true;
+                g.CaptureMouse();
+                Paint();
+            };
+            g.MouseMove += (s, e) =>
+            {
+                if (pressed != index) return;
+                bool inside = Inside(g, e.GetPosition(g));
+                if (inside != pressedInside) { pressedInside = inside; Paint(); }
+            };
+            g.LostMouseCapture += (s, e) => { if (pressed == index) { pressed = -1; hover = row.IsMouseOver; Paint(); } };
             g.MouseLeftButtonUp += (s, e) =>
             {
                 e.Handled = true;
-                int sc = index == 0 ? SC_CLOSE : index == 1 ? SC_MINIMIZE : (Native.IsZoomed(target) ? SC_RESTORE : SC_MAXIMIZE);
-                if (sc == SC_CLOSE) WindowAnimator.CloseClicked(target);         // its picture goes up now: no gap when it vanishes
-                else if (sc == SC_MINIMIZE) WindowAnimator.SnapshotNow(target);  // the animation shows it as it is right now
-                Native.PostMessage(target, WM_SYSCOMMAND, new IntPtr(sc), IntPtr.Zero);
+                bool act = pressed == index && Inside(g, e.GetPosition(g));
+                pressed = -1;
+                if (g.IsMouseCaptured) g.ReleaseMouseCapture();
+                hover = row.IsMouseOver;
+                Paint();
+                if (act) Press(index);
             };
             return g;
         }
 
-        /// <summary>Colored, or (with "Gray buttons on background windows", like macOS) only on the active or hovered window.</summary>
+        private static bool Inside(FrameworkElement g, Point p) { return p.X >= 0 && p.Y >= 0 && p.X <= g.ActualWidth && p.Y <= g.ActualHeight; }
+
+        /// <summary>What a click on button i does: close, minimize, or maximize / restore.</summary>
+        internal void Press(int i)
+        {
+            int sc = i == 0 ? SC_CLOSE : i == 1 ? SC_MINIMIZE : (Native.IsZoomed(target) ? SC_RESTORE : SC_MAXIMIZE);
+            if (sc == SC_CLOSE) WindowAnimator.CloseClicked(target);         // its picture goes up now: no gap when it vanishes
+            else if (sc == SC_MINIMIZE) WindowAnimator.SnapshotNow(target);  // the animation shows it as it is right now
+            Native.PostMessage(target, WM_SYSCOMMAND, new IntPtr(sc), IntPtr.Zero);
+        }
+
+        /// <summary>
+        /// Colored, or (with "Gray buttons on background windows", like macOS) only on the active or hovered window.
+        /// The symbols show while the pointer is anywhere over the three; the gray matches the app's own title bar.
+        /// </summary>
         private void Paint()
         {
-            bool color = isActive || hover || !Settings.GrayInactiveButtons;
+            bool color = isActive || hover || pressed >= 0 || !Settings.GrayInactiveButtons;
+            var bar = patch.Background as SolidColorBrush;
+            bool darkBar = bar != null && bar.Color.A > 0 ? MacButtons.IsDark(bar.Color) : Theme.Dark;
+            zoomed = Native.IsZoomed(target);
             for (int i = 0; i < 3; i++)
-            {
-                dots[i].Fill = new SolidColorBrush(color ? MacButtons.Fill[i] : (Theme.Dark ? Color.FromRgb(0x4A, 0x4A, 0x4D) : Color.FromRgb(0xCF, 0xCF, 0xD2)));
-                dots[i].Stroke = new SolidColorBrush(color ? MacButtons.Rim[i] : (Theme.Dark ? Color.FromRgb(0x3C, 0x3C, 0x3F) : Color.FromRgb(0xBE, 0xBE, 0xC2)));
-                symbols[i].Opacity = hover ? 1 : 0;
-            }
+                MacButtons.Paint(i, dots[i], symbols[i], color, hover || pressed >= 0, pressed == i && pressedInside, zoomed, darkBar, scale);
+        }
+
+        /// <summary>Self-test: paint as if active / hovered / holding button p (-1 none), without a mouse.</summary>
+        internal void TestState(bool active, bool hovered, int p)
+        {
+            isActive = active; hover = hovered; pressed = p; pressedInside = p >= 0;
+            Paint();
         }
 
         public void SetActive(bool a)
@@ -424,6 +569,7 @@ namespace MacLook
             bool resized = (r.Right - r.Left) != (lastRect.Right - lastRect.Left) || (r.Bottom - r.Top) != (lastRect.Bottom - lastRect.Top);
             if (r.Left != lastRect.Left || r.Top != lastRect.Top || resized) lastMove = DateTime.Now;
             lastRect = r;
+            if (Native.IsZoomed(target) != zoomed) Paint();   // green's symbol: full screen, or back from it
 
             if (Settings.WindowButtons == "left")
             {
@@ -469,7 +615,7 @@ namespace MacLook
                 var col = SampleTitleBar((int)(bx - 6 * scale), (int)(by + bh / 2));
                 // Unreadable (e.g. the screen is locked): keep what we had rather than flashing gray.
                 if (col == null) col = cur != null ? cur.Color : DefaultPatch;
-                if (cur == null || cur.Color != col.Value) patch.Background = new SolidColorBrush(col.Value);
+                if (cur == null || cur.Color != col.Value) { patch.Background = new SolidColorBrush(col.Value); Paint(); }
                 sampled = true;
                 lastSample = DateTime.Now;
             }
@@ -626,8 +772,13 @@ namespace MacLook
                 px = x; py = y; pw = w; ph = h;
                 return;
             }
-            bool sizeChanged = w != pw || h != ph;
-            if (x != px || y != py || sizeChanged)
+            // Compared with where the overlay really is, not where we last put it: a move that didn't take (or that
+            // WPF undid) must not leave the buttons behind at the window's old spot.
+            Native.RECT cur;
+            bool known = Native.GetWindowRect(self, out cur);
+            bool sizeChanged = known ? (cur.Right - cur.Left != w || cur.Bottom - cur.Top != h) : (w != pw || h != ph);
+            bool moved = known ? (cur.Left != x || cur.Top != y) : (x != px || y != py);
+            if (moved || sizeChanged)
             {
                 uint flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING | (sizeChanged ? 0 : SWP_NOSIZE);
                 Native.SetWindowPos(self, IntPtr.Zero, x, y, w, h, flags);
